@@ -1,0 +1,14 @@
+# .npmrc — npm 패키지 설치의 공급망 방어. /deploy-setup 이 npm 을 쓰는 프로젝트의 저장소 루트(프론트 폴더가 따로면 그 폴더)에 .npmrc 로 둔다
+#
+# min-release-age: 공개된 지 7일이 안 된 버전은 설치하지 않는다(npm 11.10 이상). 공개 직후의 악성 버전이 내려지기 전에 들어오지 않게 한다.
+#   급한 보안 수정이 7일 안에 나왔으면 그 설치에서만 npm install --min-release-age=0 으로 받고 PR 에 이유를 적는다
+# ignore-scripts: 설치 중에 패키지의 스크립트(preinstall, postinstall)를 돌리지 않는다. 2025 Shai-Hulud 같은 npm 웜은 설치 스크립트로 퍼졌다.
+#   설치 스크립트가 꼭 필요한 패키지(네이티브 모듈, esbuild 같은 바이너리 내려받기)는 설치 뒤에 그 패키지만 이름으로 돌린다:
+#     npm rebuild esbuild
+#   CI 와 로컬의 설치 명령 뒤에 같은 줄을 두고, 어떤 패키지를 왜 허용했는지 testing-strategy.md 나 conventions.md 에 적는다
+# package-lock.json 을 커밋하고 CI 는 npm ci 로 설치한다(잠금 파일과 다르면 실패). 의존성 취약점 검사(OSV-Scanner)도 잠금 파일을 읽는다
+
+min-release-age=7
+ignore-scripts=true
+audit=true
+fund=false

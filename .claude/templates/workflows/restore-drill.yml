@@ -1,0 +1,105 @@
+# restore-drill.yml — 백업 복구 훈련. 분기마다 돈다. AI 가 끼지 않는다
+#
+#   훈련  deploy/restore-drill.sh 가 최신 운영 백업을 러너 안의 임시 저장소에 복원하고, 무결성을 확인하고,
+#         백업의 나이와 복원에 걸린 시간을 복구 시점 목표(RPO), 복구 시간 목표(RTO)와 비교한다.
+#         결과를 백업-복구-훈련 채널에 알리고 워크플로 요약과 결과 파일에 남긴다. 실패하면 이슈를 연다(출처: 정기 점검).
+#         이슈는 GitHub App 토큰으로 열어 이슈 처리 워크플로가 분류부터 이어 간다.
+#
+# 백업 저장소를 읽는 비밀값만 준다(GitHub 의 drill 환경). 운영 저장소의 접속 정보는 주지 않는다.
+# 저장하는 데이터가 있고 우리가 운영하는 SaaS 가 있을 때 쓴다. 첫 출시의 P4-11 출시 마감이 켠다.
+# /deploy-setup 이 이 파일을 .github/workflows/ 에 두고 꺼 둔다.
+
+name: restore-drill
+
+on:
+  schedule:
+    - cron: "0 1 1 1,4,7,10 *"   # 1, 4, 7, 10월 1일 10:00 (한국 시각). UTC 로 적는다
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: restore-drill
+  cancel-in-progress: false
+
+jobs:
+  drill:
+    name: 백업 복구 훈련
+    # 배포 대상에 닿는 작업. 저장소 변수 DEPLOY_RUNNER 가 있으면 그 라벨의 러너(배포 전용 러너 VM)에서, 없으면 GitHub 제공 러너에서 돈다
+    runs-on: ${{ vars.DEPLOY_RUNNER || 'ubuntu-latest' }}
+    timeout-minutes: 120
+    environment: drill
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        # 배포 전용 러너는 이미지에 Node 가 들어 있다(deploy/runner/Dockerfile). 외부 다운로드를 하지 않도록 GitHub 호스팅 러너에서만 설치한다
+        if: vars.DEPLOY_RUNNER == ''
+        with:
+          node-version: 22
+
+      - name: 백업 복구 훈련
+        id: drill
+        env:
+          # 백업 저장소를 읽는 비밀값을 이 프로젝트에 맞게 채운다. 예:
+          # AWS_ACCESS_KEY_ID: ${{ secrets.BACKUP_READ_KEY_ID }}
+          # AWS_SECRET_ACCESS_KEY: ${{ secrets.BACKUP_READ_SECRET }}
+          # BACKUP_BUCKET: ${{ vars.BACKUP_BUCKET }}
+          DRILL_ENV: deploy/drill.env
+        run: |
+          set +e
+          bash deploy/restore-drill.sh .factory/ops-out/drill-result.json
+          code=$?
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+          cat .factory/ops-out/drill-result.json >> "$GITHUB_STEP_SUMMARY"
+          exit 0
+      - id: app
+        if: always()
+        # 팩토리 GitHub App 의 토큰. 이 토큰으로 쓴 이슈, PR, push 는 다른 워크플로(CI, 이슈 처리)를 시작한다
+        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2.2.2
+        with:
+          app-id: ${{ secrets.FACTORY_APP_ID }}
+          private-key: ${{ secrets.FACTORY_APP_PRIVATE_KEY }}
+          permission-contents: read
+          permission-issues: write
+      - name: 실패하면 이슈 등록
+        if: steps.drill.outputs.code != '0'
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          reason="$(node -e "console.log(JSON.parse(require('fs').readFileSync('.factory/ops-out/drill-result.json','utf8')).reason)")"
+          body="$(printf '분기 백업 복구 훈련이 통과하지 못했다.\n\n- 결과: %s\n- 실행 기록: %s\n\n```json\n%s\n```\n' "$reason" "$RUN_URL" "$(cat .factory/ops-out/drill-result.json)")"
+          gh issue create --title "백업 복구 훈련 실패: $reason" --label "출처: 정기 점검" --body "$body"
+      - name: 결과 알림
+        if: always()
+        env:
+          FACTORY_BOT_LOGIN: ${{ steps.app.outputs.app-slug }}[bot]
+          FACTORY_SLACK_TOKEN: ${{ secrets.FACTORY_SLACK_TOKEN }}
+          FACTORY_CH_DRILL: ${{ secrets.FACTORY_CH_DRILL }}
+          FACTORY_CH_URGENT: ${{ secrets.FACTORY_CH_URGENT }}
+          FACTORY_CH_DAILY: ${{ secrets.FACTORY_CH_DAILY }}
+          FACTORY_WEBHOOK_URL: ${{ secrets.FACTORY_WEBHOOK_URL }}
+          FACTORY_URGENT_WEBHOOK_URL: ${{ secrets.FACTORY_URGENT_WEBHOOK_URL }}
+          CODE: ${{ steps.drill.outputs.code }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          reason="$(node -e "try{console.log(JSON.parse(require('fs').readFileSync('.factory/ops-out/drill-result.json','utf8')).reason||'')}catch{console.log('결과 파일 없음')}")"
+          if [ "$CODE" = "0" ]; then
+            node .claude/scripts/factory/messenger.js send --channel drill --level report --type "백업 복구 훈련" --summary "통과" \
+              --situation "최신 운영 백업을 복원해 무결성과 복구 목표를 확인했습니다." --bullet "결과: ${reason:-통과}" --link "$RUN_URL"
+          else
+            node .claude/scripts/factory/messenger.js send --channel drill --level request --role incident --type "백업 복구 훈련" --summary "실패" \
+              --situation "백업 복구 훈련이 통과하지 못했습니다. 이슈를 열었습니다." --bullet "결과: ${reason}" --action "이슈를 보고 백업이나 복원 절차를 고쳐 주세요" --link "$RUN_URL"
+          fi
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ops-out
+          path: .factory/ops-out/
+          if-no-files-found: ignore

@@ -1,0 +1,51 @@
+# image-cleanup.yml — 이미지 저장소 정리. 매주 돈다. AI 가 끼지 않는다
+#
+# ci.yml 은 main 에 merge 할 때마다 이미지를 하나씩 올리므로 정리하지 않으면 이미지가 계속 쌓이고 저장 한도를 넘는다.
+# 보관하는 이미지: 출시한 버전 이미지(태그가 1.2.0 형식), 개발·스테이징·운영에서 실행 중인 이미지(GitHub 배포 기록 기준),
+# 그 밖의 이미지 가운데 최근 KEEP 개. 나머지는 지운다(.claude/scripts/ship/image-cleanup.js).
+# 처음에는 Run workflow 로 dry_run 을 켜고 실행해 지울 목록을 확인한다.
+# 삭제가 권한 오류로 실패하면 GitHub 의 패키지 설정(Manage Actions access)에서 이 저장소에 Admin 역할을 준다.
+# /deploy-setup 이 이 파일을 .github/workflows/ 에 둔다. 서비스가 여럿이면 PACKAGES 에 서비스 이미지 이름을 공백으로 나열한다.
+
+name: image-cleanup
+
+on:
+  schedule:
+    - cron: "0 18 * * 0"   # 매주 월요일 03:00 (한국 시각). UTC 로 적는다
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 지우지 않고 지울 목록만 출력한다
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  cleanup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
+      deployments: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          sparse-checkout: .claude
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+      - name: 정리
+        env:
+          GH_TOKEN: ${{ github.token }}
+          KEEP: "30"
+          # 이미지 이름. 비우면 저장소 이름. 서비스가 여럿이면 공백으로 나열한다
+          PACKAGES: ""
+          DRY_RUN: ${{ inputs.dry_run && '--dry-run' || '' }}
+        run: |
+          for pkg in ${PACKAGES:-${GITHUB_REPOSITORY#*/}}; do
+            node .claude/scripts/ship/image-cleanup.js --package "${pkg,,}" --keep "$KEEP" $DRY_RUN
+          done

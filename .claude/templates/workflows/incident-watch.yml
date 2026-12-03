@@ -1,0 +1,48 @@
+# incident-watch.yml — 관찰 유지 중인 장애의 확인 시각이 지나면 장애 대응 에이전트를 다시 부른다. AI 가 끼지 않는다
+#
+# 장애 대응 중에 사람이 이슈에 "/watch <시각>"(예 /watch 30m, /watch 14:00)을 남기면 그 시각까지 지켜본다.
+# 이 워크플로가 15분마다 "상태: 장애 대응 중" 인 이슈를 보고, 확인 시각이 지난 이슈마다 /incident-start 를 운영 러너(issue-handle.yml)로 부른다.
+# 그래서 확인은 정한 시각부터 최대 15분 늦을 수 있다. GitHub 의 예약 실행은 몇 분 더 늦기도 한다.
+# 지켜보는 장애가 없으면 이 워크플로가 스스로 꺼지고(gh workflow disable), 다음 /watch 를 받은 이슈 처리 워크플로가 다시 켠다.
+# 장애가 없는 동안 15분마다 실행 시간을 쓰지 않기 위해서다.
+# /deploy-setup prod 가 이 파일을 .github/workflows/ 에 두고 꺼 둔다.
+
+name: incident-watch
+
+on:
+  schedule:
+    - cron: "*/15 * * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: incident-watch
+  cancel-in-progress: false
+
+jobs:
+  watch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+      actions: write
+    steps:
+      - id: app
+        # 팩토리 GitHub App 의 토큰. 이 토큰으로 쓴 이슈, PR, push 는 다른 워크플로(CI, 이슈 처리)를 시작한다
+        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2.2.2
+        with:
+          app-id: ${{ secrets.FACTORY_APP_ID }}
+          private-key: ${{ secrets.FACTORY_APP_PRIVATE_KEY }}
+          permission-contents: read
+          permission-issues: write
+          permission-actions: write
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          sparse-checkout: .claude
+      - env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          FACTORY_BOT_LOGIN: ${{ steps.app.outputs.app-slug }}[bot]
+        run: node .claude/scripts/factory/ops-route.js watch-due

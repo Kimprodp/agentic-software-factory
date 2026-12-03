@@ -1,0 +1,157 @@
+# infra/ansible/server.yml — 배포 대상 서버(Ubuntu 22.04, 24.04)의 기본 설정. /deploy-setup 이 infra/ansible/ 에 복사한다
+#
+# 「서버가 이런 상태여야 한다」를 적은 파일이다. 몇 번 적용해도 결과가 같고, 이미 맞는 항목은 건너뛴다.
+#   적용:      ansible-playbook -i infra/ansible/inventory.ini infra/ansible/server.yml --limit staging
+#   점검(드리프트): ansible-playbook -i infra/ansible/inventory.ini infra/ansible/server.yml --check --diff
+#              바뀔 항목이 있으면(changed) 누군가 서버를 손으로 고친 것이다. 주간 보안 점검(security-weekly.yml)이 돌린다
+# 운영 서버에 적용하기 전에 스테이징에 먼저 적용하고, 운영은 사람이 점검 결과(--check --diff)를 보고 승인한 뒤 적용한다.
+# 필요한 것: ansible(커뮤니티 모듈 묶음 포함. Ubuntu 의 ansible 패키지나 pip install ansible). 배포 전용 러너 이미지에 들어 있다.
+# 적용에 쓰는 관리 계정 키는 배포 키(deploy 계정)와 다르다. 관리 계정 키는 에이전트 세션에 주지 않는다.
+# 회사 인프라 부서가 서버를 관리하면 이 플레이북을 적용하지 않고, 아래 항목을 점검표로 그 부서에 확인받는다.
+
+- name: 배포 대상 서버 기본 설정
+  hosts: all
+  become: true
+  vars:
+    # inventory.ini 의 그룹 변수나 group_vars 로 바꾼다
+    admin_user: "{{ ansible_user }}"
+    open_ports: [22, 80, 443]          # 바깥에서 받을 포트. 앱 포트는 앞단 프록시 뒤에 두고 열지 않는다
+    ssh_allow_from: []                 # 비우면 모든 주소. 사내망이면 관리망과 배포 러너 VM 주소만
+    enable_fail2ban: true
+    journald_max_use: 1G
+    docker_repo_codename: "{{ ansible_distribution_release }}"
+  tasks:
+    - name: 시간 동기화
+      ansible.builtin.apt:
+        name: systemd-timesyncd
+        state: present
+        update_cache: true
+        cache_valid_time: 3600
+
+    - name: 자동 보안 업데이트
+      ansible.builtin.apt:
+        name: unattended-upgrades
+        state: present
+
+    - name: 자동 보안 업데이트 켜기
+      ansible.builtin.copy:
+        dest: /etc/apt/apt.conf.d/20auto-upgrades
+        content: |
+          APT::Periodic::Update-Package-Lists "1";
+          APT::Periodic::Unattended-Upgrade "1";
+        mode: "0644"
+
+    - name: SSH 설정 — 암호 로그인과 root 로그인 금지, 키 로그인만
+      ansible.builtin.copy:
+        dest: /etc/ssh/sshd_config.d/10-factory.conf
+        content: |
+          PasswordAuthentication no
+          KbdInteractiveAuthentication no
+          PermitRootLogin no
+          PubkeyAuthentication yes
+          X11Forwarding no
+          AllowAgentForwarding no
+          MaxAuthTries 3
+        mode: "0644"
+        validate: /usr/sbin/sshd -t -f %s
+      notify: SSH 다시 읽기
+
+    - name: 방화벽 설치
+      ansible.builtin.apt:
+        name: ufw
+        state: present
+
+    - name: 방화벽 — 들어오는 연결 기본 거부
+      community.general.ufw:
+        default: deny
+        direction: incoming
+
+    - name: 방화벽 — 나가는 연결 기본 허용
+      community.general.ufw:
+        default: allow
+        direction: outgoing
+
+    - name: 방화벽 — 웹 포트 열기
+      community.general.ufw:
+        rule: allow
+        port: "{{ item }}"
+        proto: tcp
+      loop: "{{ open_ports | reject('equalto', 22) | list }}"
+
+    - name: 방화벽 — SSH 는 허용 주소에서만(비우면 모든 주소)
+      community.general.ufw:
+        rule: allow
+        port: "22"
+        proto: tcp
+        from_ip: "{{ item }}"
+      loop: "{{ ssh_allow_from if ssh_allow_from else ['any'] }}"
+
+    - name: 방화벽 켜기
+      community.general.ufw:
+        state: enabled
+
+    - name: 로그인 실패 차단(fail2ban)
+      ansible.builtin.apt:
+        name: fail2ban
+        state: "{{ 'present' if enable_fail2ban else 'absent' }}"
+
+    - name: 시스템 로그 크기 상한
+      ansible.builtin.copy:
+        dest: /etc/systemd/journald.conf.d/10-factory.conf
+        content: |
+          [Journal]
+          SystemMaxUse={{ journald_max_use }}
+          MaxRetentionSec=1year
+        mode: "0644"
+      notify: journald 다시 시작
+
+    - name: apt 서명 키 폴더
+      ansible.builtin.file:
+        path: /etc/apt/keyrings
+        state: directory
+        mode: "0755"
+
+    - name: Docker 공식 저장소 키
+      ansible.builtin.get_url:
+        url: https://download.docker.com/linux/ubuntu/gpg
+        dest: /etc/apt/keyrings/docker.asc
+        mode: "0644"
+
+    - name: Docker 공식 저장소
+      ansible.builtin.apt_repository:
+        repo: "deb [arch={{ 'arm64' if ansible_architecture == 'aarch64' else 'amd64' }} signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu {{ docker_repo_codename }} stable"
+        filename: docker
+        state: present
+
+    - name: Docker 설치
+      ansible.builtin.apt:
+        name: [docker-ce, docker-ce-cli, containerd.io, docker-compose-plugin]
+        state: present
+        update_cache: true
+
+    - name: Docker 데몬 설정 — 컨테이너 로그 크기 상한, 권한 상승 금지 기본값, 데몬 TCP 포트 열지 않음
+      ansible.builtin.copy:
+        dest: /etc/docker/daemon.json
+        content: |
+          {
+            "log-driver": "json-file",
+            "log-opts": { "max-size": "10m", "max-file": "5" },
+            "no-new-privileges": true,
+            "live-restore": true
+          }
+        mode: "0644"
+      notify: Docker 다시 시작
+
+  handlers:
+    - name: SSH 다시 읽기
+      ansible.builtin.service:
+        name: ssh
+        state: reloaded
+    - name: journald 다시 시작
+      ansible.builtin.service:
+        name: systemd-journald
+        state: restarted
+    - name: Docker 다시 시작
+      ansible.builtin.service:
+        name: docker
+        state: restarted

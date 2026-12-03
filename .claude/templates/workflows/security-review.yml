@@ -1,0 +1,49 @@
+# security-review.yml — AI 보안 리뷰(선택). 저장소 멤버가 올린 PR 에 Claude 의 보안 리뷰를 코멘트로 단다. merge 를 막지 않는다
+#
+# 결정적 도구(비밀값, 의존성, 정적 분석, 이미지 검사)가 막고, 이 리뷰는 인가 누락이나 로직 결함처럼 도구가 놓치는 것을 사람에게 알리는 보조다.
+# 이 액션은 프롬프트 인젝션에 대비되어 있지 않다(Anthropic 문서). 그래서 다음 조건에서만 돈다.
+#   - 저장소 변수 AI_SECURITY_REVIEW=true 일 때만(기본 꺼짐)
+#   - 같은 저장소의 브랜치에서 온 PR(포크 제외)이고 작성자가 저장소의 OWNER, MEMBER, COLLABORATOR 일 때만
+#   - 필수 검사로 지정하지 않는다. 결과는 참고용 코멘트다
+# 액션 안에서 Claude Code 를 버전 없이 설치한다(액션 저장소의 action.yml). 액션은 커밋으로 고정했지만 그 안의 설치는 고정되지 않는다.
+# Anthropic API 키(ANTHROPIC_API_KEY)를 저장소 비밀값으로 둔다. 키에는 사용 한도를 걸어 둔다.
+# /deploy-setup 이 이 파일을 .github/workflows/ 에 둔다(사람이 켜기로 했을 때).
+
+name: security-review
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: security-review-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  review:
+    name: AI 보안 리뷰(참고)
+    if: >-
+      vars.AI_SECURITY_REVIEW == 'true' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.pull_request.author_association)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    continue-on-error: true
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 2
+      - uses: anthropics/claude-code-security-review@0c6a49f1fa56a1d472575da86a94dbc1edb78eda # main 2026-02-11 (태그 없음)
+        with:
+          comment-pr: true
+          upload-results: true
+          claude-api-key: ${{ secrets.ANTHROPIC_API_KEY }}
+          exclude-directories: docs,.claude

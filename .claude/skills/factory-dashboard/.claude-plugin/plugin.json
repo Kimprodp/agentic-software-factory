@@ -1,0 +1,6 @@
+{
+  "name": "factory-dashboard",
+  "version": "0.1.0",
+  "description": "sw-factory 진행 대시보드. 입력창 위에 진행 위치와 상태를, /dashboard 패널에 진행, 실행 기록, 설정을 보인다",
+  "author": { "name": "sw-factory" }
+}

@@ -1,0 +1,23 @@
+# deploy/runner/deploy-runner.service — 배포 전용 러너 VM 의 systemd 단위. runner-loop.sh 를 계속 돌린다
+#
+# 설치: sudo cp deploy/runner/deploy-runner.service /etc/systemd/system/ && sudo systemctl enable --now deploy-runner
+# 실행 계정 deploy-runner 는 docker 그룹에 있어야 컨테이너를 띄운다. 이 VM 은 러너 전용이며 운영 서버가 아니다.
+
+[Unit]
+Description=Deploy runner (one fresh container per GitHub Actions job)
+After=docker.service network-online.target
+Requires=docker.service
+
+[Service]
+User=deploy-runner
+WorkingDirectory=/opt/deploy-runner
+ExecStart=/usr/bin/bash /opt/deploy-runner/runner-loop.sh
+Restart=always
+RestartSec=10
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/opt/deploy-runner
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

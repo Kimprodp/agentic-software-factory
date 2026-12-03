@@ -1,0 +1,63 @@
+# deploy/install/docker-compose.yml — 고객 서버에서 실행하는 구성. 설치형이나 폐쇄망 제공 형태일 때 /deploy-setup 이 작성한다
+#
+# 이 프로젝트의 실행 단위 이미지에는 태그 대신 ${IMAGE_TAG} 를 쓴다. 패키지를 만들 때 출시 빌드 커밋으로 바뀐다.
+# 설정 값은 .env 에서 읽는다(${DOMAIN} 처럼). 비밀값의 기본값을 이 파일에 쓰지 않는다.
+# 폐쇄망이면 외부 주소(CDN, 외부 API, 사용 통계)에 접속하지 않아야 한다. 설치 검증이 외부로 나가는 길을 막고 시험한다.
+# 컨테이너 보안 기본값: 일반 사용자로 실행, 읽기 전용 파일 시스템(쓰기가 필요한 곳만 tmpfs), 커널 권한 모두 제거, 권한 상승 금지,
+# 헬스 체크, 자원 상한. 앱이 다른 쓰기 위치나 권한이 꼭 필요하면 그 항목만 더하고 이유를 주석으로 남긴다.
+
+services:
+  app:
+    image: <레지스트리>/<앱>:${IMAGE_TAG}
+    restart: unless-stopped
+    env_file: .env
+    user: "10001:10001"
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 512
+    mem_limit: 1g
+    ports:
+      - "443:8443"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "--no-check-certificate", "https://127.0.0.1:8443/health"]
+      interval: 15s
+      timeout: 3s
+      retries: 5
+      start_period: 60s
+    depends_on:
+      db:
+        condition: service_healthy
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "5" }
+  db:
+    # 공식 이미지를 다이제스트로 고정한다(node .claude/scripts/factory/registry.js digest postgres:16.4 로 확인)
+    image: postgres:16.4
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: app
+      POSTGRES_PASSWORD: ${DB_PASSWORD}
+      POSTGRES_DB: app
+    # DB 이미지의 시작 스크립트는 처음에 root 로 데이터 폴더 권한을 맞춘 뒤 DB 사용자로 내려간다. 그 일에 필요한 권한만 남긴다
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, SETGID, SETUID]
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 512
+    volumes:
+      - db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U app -d app"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "5" }
+
+volumes:
+  db-data:

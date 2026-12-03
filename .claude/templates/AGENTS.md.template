@@ -1,0 +1,166 @@
+# AGENTS.md
+
+이 프로젝트에서 작업하는 에이전트가 가장 먼저 읽는 안내다. 문서의 위치와 역할, 코드 작성 시 준수 사항을 요약하며, 상세 내용은 각 문서에 정의된다.
+
+---
+
+## 프로젝트 개요
+
+- **이름**: <!-- 프로젝트 이름 -->
+- **한 줄 설명**: <!-- 누구에게 무엇을 제공하는지 -->
+- **현재 마일스톤**: <!-- docs/progress/milestones.md 의 진행 중 마일스톤 -->
+- **현재 릴리스와 목표 성숙도**: <!-- 예: 1.0 베타, MVP2. roadmap.md 와 같게 -->
+
+## 기술 스택
+
+<!-- docs/engineering/system-architecture.md 1.1 기술 스택 표에서 가져온다. 정확한 버전은 빌드 파일에 정의된다 -->
+
+- **백엔드**: <!-- 언어, 프레임워크, 빌드, 데이터 접근, 스키마 변경, 로깅, 테스트 -->
+- **프런트엔드**: <!-- 화면이 없으면 삭제 -->
+- **DB**:
+- **배포**: <!-- docs/engineering/infrastructure.md 1절에서 -->
+- **CI/CD**:
+
+---
+
+## 문서 지도
+
+```
+docs/
+├─ product/                 제품 정의
+│  ├─ definition/           수령한 기획 문서 원본. 수정하지 않음 (수령 시에만)
+│  ├─ handoff.md            수령한 기획 문서와 기획 문서 목록의 대조 결과 (수령 시에만)
+│  ├─ prd.md                제품 개요: 요약, 문제, 가치 제안, 기획 방식
+│  ├─ research.md           현황 분석. 상세 노트는 research/
+│  ├─ product-concept.md    제품 개념: 운영 아키텍처, 제품 아키텍처(모듈), 제공 형태, 사업화 방향
+│  ├─ business-process.md, journey-map.md  현행 흐름
+│  ├─ use-cases.md, concept-model.md, glossary.md
+│  ├─ requirements.md       요구사항, 기능 목록, 인수 기준
+│  ├─ roadmap.md            릴리스 계획
+│  ├─ opportunities.md      기회와 가정 (탐색형, 혼합형일 때)
+│  ├─ poc.md                PoC 기록 (실현 가능성을 먼저 확인했을 때. 코드와 평가셋은 poc/)
+│  ├─ prototype.md          프로토타입 검증 기록 (화면이 있을 때. 시제품은 prototype/)
+│  ├─ policies.md, ia.md    정책, 메뉴와 주요 화면
+│  └─ features/<기능>/  spec.md 기능 명세, screens.md 화면 명세
+├─ engineering/             설계와 구현 기준
+│  ├─ architecture-drivers.md  품질 목표(서비스 목표 포함), 품질 시나리오, 제약, 외부 시스템, 위험
+│  ├─ system-architecture.md    시스템 아키텍처(기술 스택, 시스템 컨텍스트, 실행 단위, 모듈, 코드 구조, 런타임 뷰, 품질 속성 설계)
+│  ├─ module-catalog.yaml   모듈과 의존 관계의 기준 데이터. module-catalog.md 는 생성 문서
+│  ├─ data-architecture.md  데이터 모델, 소유, 저장 구조, 데이터 흐름, 일관성
+│  ├─ infrastructure.md     배포 환경, 배포 구조와 전략, 네트워크, 용량
+│  ├─ security.md           신뢰 경계, 위협, 보안 결정, 비밀값 목록
+│  ├─ conventions.md        코드 작성 규칙
+│  ├─ testing-strategy.md   테스트 전략
+│  └─ operations.md         이슈, 알림, 릴리스, 운영 매뉴얼, 운영 절차(배포, 롤백, 마이그레이션, 백업)
+├─ decisions/               결정 기록. 결정 한 건당 파일 하나 (ADR-NNN)
+├─ progress/                진행 계획과 현황
+│  ├─ milestones.md         릴리스, 마일스톤, 기능 배치, 기능 슬라이스
+│  ├─ tasks.md              현재 작업
+│  ├─ status.md             현재 구현 상태 요약
+│  └─ reports/              마일스톤 보고서 (m<번호>.md)
+└─ export/                  공유용 내보내기판 (생성물, 직접 수정하지 않음)
+```
+
+| 문서 | 정의 내용 | 제외 내용 |
+|---|---|---|
+| `product/definition/` | 수령한 기획 문서가 정의한 범위, 기능, 시나리오와 인수 기준, 도메인 모델 | 구현 방식 |
+| `product/prd.md` | 제품의 배경, 문제, 목표와 비목표, 제공 가치 | 진행 상태, 기한 |
+| `product/research.md` | 문제와 가치 판단의 근거가 된 현황 | 해법 |
+| `product/handoff.md` | 수령한 기획 문서의 포함 내용과 보완 필요 항목 | 원본 내용의 사본 |
+| `product/requirements.md` | 시스템이 수행할 기능과 인수 기준. 기능 목록의 기준 문서 | 구현 방식 |
+| `product/use-cases.md`, `concept-model.md` | 사용자 목표와 흐름, 업무 개념과 용어 | 화면, 테이블 |
+| `product/roadmap.md` | 릴리스 순서와 범위 | 마일스톤 |
+| `product/opportunities.md` | 탐색 영역의 기회와 검증할 가정 | 확정된 기능 |
+| `product/features/*/spec.md` | 기능의 도입 목적과 현재 동작 규칙 | 만들지 않은 규칙, 구현 방식 |
+| `product/features/*/screens.md` | 화면 구성과 상태별 표시 | 비즈니스 규칙 |
+| `engineering/architecture-drivers.md` | 설계 목적, 품질 목표, 제약, 외부 시스템, 위험 | 해법 |
+| `engineering/system-architecture.md` | 시스템의 기술 스택, 실행 단위, 모듈, 코드 구조, 품질 속성 설계 | 과거 구조, 결정 이유 |
+| `engineering/data-architecture.md` | 데이터의 구조, 소유, 저장 위치, 흐름 | 구현 코드 |
+| `engineering/infrastructure.md` | 배포 환경, 배포 전략, 네트워크, 용량 | 비밀값 값 |
+| `engineering/operations.md` | 운영 대응과 배포, 롤백, 마이그레이션, 백업 절차 | 비밀값 값 |
+| `engineering/conventions.md` | 코드 작성 시 준수 사항 | 시스템 구조 설명 |
+| `decisions/` | 결정의 맥락과 근거 | 시도 단계별 이야기 |
+| `progress/milestones.md` | 릴리스별 범위, 마일스톤별 완료 조건 | 작업 하나하나 |
+| `progress/tasks.md` | 현재 작업과 다음 작업 | 코드 수준 인수 기준 |
+| `progress/status.md` | 현재 구현 상태 | 결정 이유 |
+| `progress/reports/` | 마일스톤 판정 결과와 사람의 결정 필요 사항 | 작업 하나하나의 기록 |
+
+- `product/definition/` 이 있으면 범위, 기능, 인수 기준, 도메인 모델은 해당 문서에 정의되며, 다른 문서는 내용을 옮겨 적지 않고 참조한다
+- `engineering/` 문서는 현재 설계를 기술하며, 변경 이유는 `decisions/` 의 ADR 에 기록한다
+- 슬라이스 기술 설계는 `.draft/slices/<슬라이스>/tech-spec.md` 에 작성하며 git 에서 제외한다
+- 동작이 변경되지 않는 작업(버그 수정, 내부 정리)은 기능 문서를 수정하지 않고 `tasks.md` 항목 하나로 처리한다
+
+## 계획 단위
+
+관점, 요소, 로드맵은 `.claude/rules/product-decomposition.md` 에 정의된다.
+
+```
+릴리스            사용자에게 공개하는 판. 계획 버전, 출시 범위, 이름으로 표기. 예: 1.0 베타: 외부 고객사 파일럿
+ └ 마일스톤        구현 순서의 도달점. 목표와 완료 조건. 인수 기준을 배치
+    └ 기능 슬라이스  1~3일 안에 끝까지 작동하는 조각. 기능 하나에 속함
+       └ 작업       tasks.md 의 항목 하나
+```
+
+---
+
+## 코드를 쓸 때
+
+상세 규칙은 [`docs/engineering/conventions.md`](docs/engineering/conventions.md) 에 정의되며, 코드 작성 전에 반드시 확인한다. 가장 빈번하게 위반되는 규칙은 다음과 같다.
+
+<!-- conventions.md 의 금지 사항과 사람 확인 지점 중 핵심 3~5개 -->
+
+-
+
+## 코드 지도
+
+<!-- 기능 탐색 시간을 줄이는 주요 코드 위치 -->
+
+- **인증**:
+- **라우팅**:
+- **환경 설정**:
+- **공통 유틸**:
+- **데이터 모델**:
+
+## 도메인 용어
+
+<!-- docs/product/glossary.md 에서 핵심 용어만 기재한다. 전체 용어는 glossary.md 를 참조한다 -->
+
+| 용어 | 정의 |
+|---|---|
+|   |   |
+
+---
+
+## 작업 흐름
+
+```
+/plan-start         기획 프로세스 (첫 릴리스는 /kickoff 이 호출)
+/design-start       설계 프로세스. 재설계도 (첫 릴리스는 /kickoff 이 호출)
+/release-start      다음 릴리스: 기획 → 바뀐 부분 설계와 마일스톤
+/milestone-start    마일스톤 착수. 자율 수준, 슬라이스 계획, 시나리오 E2E
+/slice-start        슬라이스 시작. 기능 명세, 인수 기준, 인수 테스트, 브랜치
+/slice-plan         슬라이스 설계, 작업 분해
+/task-start ↔ /task-close   작업 구현, 검사, 리뷰, 커밋
+/slice-close        슬라이스 통합 검사, 판정, PR, 마무리
+/milestone-close    스테이징 검증, 완료 판정, 마일스톤 보고서
+/factory-run        A2 마일스톤의 연속 자동 실행. pause, resume, status
+```
+
+배포와 운영의 커맨드: `/deploy-setup`(배포 준비물), `/deploy-prepare`(출시 준비, 릴리스 PR), `/deploy-close`(출시 마감), `/issue-triage`, `/issue-analyze`, `/issue-fix`(이슈 분류, 원인 분석, 수정), `/incident-start`, `/incident-close`(장애 대응, 장애 사후 보고), `/capacity-review`(용량 검토), `/factory-improve`(개선 진단과 반영, 팩토리 결함 보고). 운영 중에는 대부분 운영 러너가 호출한다.
+
+그 밖의 커맨드는 `/factory-config`, `/decision`, `/update-docs`, `/project-status`, `/compile-spec`, `/code-review`, `/qa`, `/perf`, `/security-audit`, `/cleanup`, `/design-review` 이다. 공통 작업 규칙은 `.claude/rules/working-rules.md` 에 정의되며 자동으로 로드된다.
+
+| 에이전트 | 역할 | 호출 시점 |
+|---|---|---|
+| `@plan-reviewer` | 기획·설계 문서 검토 | `/plan-start`, `/kickoff`, `/design-start`, `/release-start`, `/slice-start`, `/slice-plan` 내부 |
+| `@researcher` | 현황과 시장 조사 | `/plan-start` 내부 |
+| `@critic` | 반대 관점 검토 | `/plan-start` 내부 |
+| `@architect` | 시스템 전체의 드리프트, 재검토 신호, 목표 성숙도 전환 준비 진단 | `/design-start` 재설계, `/milestone-close`(릴리스 마지막 마일스톤) 내부 |
+| `@implementer` | 작업 하나의 구현 | `/task-start` 내부(A1, A2) |
+| `@spec-reviewer` | 명세 준수 리뷰 | `/task-close`, `/issue-fix` 내부 |
+| `@code-reviewer` | 코드 품질 리뷰(공통 점검과 스택 팩) | `/task-close`, `/slice-close`, `/code-review`, `/issue-fix` 내부 |
+| `@design-conformance-reviewer` | 설계 결정 준수 리뷰 | `/slice-close`, `/code-review` 내부 |
+| `@ai-code-reviewer` | 에이전트가 쓴 코드 특유의 실수 리뷰 | `/slice-close`, `/code-review` 내부 |
+| `@review-verifier` | 리뷰 지적 검증(근거 확인, 오탐 기각, 합치기) | `/slice-close`, `/code-review` 내부 |
+| `@qa` | 사용자 관점 QA | `/slice-close` 내부 |
+| `@security-reviewer` | 보안 리뷰, 정적 분석 판정, 보안 감사 | `/slice-close`(위협이 걸린 슬라이스), `/security-audit`, `/code-review`(요청 시) 내부 |

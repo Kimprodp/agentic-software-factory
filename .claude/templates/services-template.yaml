@@ -1,0 +1,33 @@
+# 서비스 목록 — docs/engineering/services.yaml
+#
+# 실행 단위(서비스)마다 코드 경로, 이미지, 마이그레이션 폴더, 계약 파일, 의존 서비스를 정의한다.
+# system-architecture.md 4장의 실행 단위 표와 같은 내용을 스크립트가 읽는 형식으로 기재한다. 두 문서가 불일치하면 이 파일을 수정한다.
+# CI(변경된 서비스만 빌드와 테스트), 계약 검사, 스테이징과 운영 배포(의존 순서)가 이 파일을 참조한다(.claude/scripts/factory/services.js).
+# 서비스가 하나이면 이 파일을 작성하지 않으며, 저장소 전체를 서비스 하나로 간주한다.
+#
+# 작성 기준 — 파일에 남기지 않는다
+# - 키는 서비스 이름(영문 소문자와 하이픈). 이미지 이름과 라벨(서비스: <이름>)에 쓰인다
+# - path: 서비스 코드 폴더. 모노레포 구조 규약은 services/<서비스>/
+# - image: 태그를 제외한 이미지 이름. 이미지 태그는 커밋 해시
+# - migrations: 서비스가 소유한 DB 의 마이그레이션 폴더. DB 가 없으면 생략
+# - contract: 다른 서비스가 호출하는 API 의 계약 파일(OpenAPI, AsyncAPI, proto). 다른 서비스의 호출 대상이 아니면 생략
+# - depends_on: 이 서비스가 호출하는 서비스. 순환 의존은 허용하지 않으며, 이벤트 연계로 해소한다
+# - reason: 별도 서비스로 분리한 근거(system-architecture 스킬의 분리 근거 중 해당 항목)
+# - shared: 변경 시 모든 서비스를 다시 빌드하고 테스트하는 공통 경로(공통 라이브러리, 루트 빌드 설정)
+
+services:
+  payment:
+    path: services/payment
+    image: ghcr.io/<조직>/payment
+    migrations: services/payment/migrations
+    contract: contracts/payment.openapi.yaml
+    depends_on: []
+    reason: 데이터 소유가 뚜렷이 구분됨
+  order:
+    path: services/order
+    image: ghcr.io/<조직>/order
+    migrations: services/order/migrations
+    depends_on: [payment]
+    reason: 특정 부분만 크게 확장해야 함
+
+shared: [libs/common, package.json]

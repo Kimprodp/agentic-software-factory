@@ -1,0 +1,38 @@
+# .dockerignore — 이미지 빌드에 넣지 않을 파일. /deploy-setup 이 저장소 루트에 .dockerignore 로 두고 이 프로젝트에 맞게 더한다
+# 이미지에 들어간 비밀값은 이미지 저장소를 읽을 수 있는 누구에게나 보인다(공개 이미지 수천 개에서 키가 발견된 조사가 있다)
+
+# 비밀값과 로컬 설정
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+**/id_rsa*
+**/id_ed25519*
+.netrc
+# 저장소의 .npmrc 와 gradle.properties 는 빌드 설정이라 넣는다. 그래서 이 두 파일에는 토큰을 적지 않는다(사용자 홈의 같은 이름 파일에 둔다)
+
+# 저장소와 도구 기록
+.git
+.github
+.claude
+.factory
+.draft
+.idea
+.vscode
+
+# 빌드 산출물과 캐시(이미지 안에서 다시 빌드한다)
+node_modules
+build
+dist
+target
+.gradle
+coverage
+
+# 실행에 필요 없는 것
+tests
+docs
+*.md
+!README.md

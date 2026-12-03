@@ -1,0 +1,59 @@
+name: 버그 신고
+description: 기능이 기대와 다르게 동작할 때
+labels: ["🐛 버그"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        재현 순서를 적어 주시면 원인을 빨리 찾을 수 있습니다. 비밀번호, 개인정보는 적지 마세요.
+        보안 취약점은 이 양식이 아니라 저장소의 Security 탭에서 비공개로 신고해 주세요.
+  - type: textarea
+    id: what
+    attributes:
+      label: 무엇이 잘못됐나요
+      description: 보인 화면, 오류 메시지를 그대로 적거나 스크린숏을 붙여 주세요
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 재현 순서
+      description: 어느 화면에서 무엇을 눌렀는지 순서대로
+      placeholder: |
+        1. 대여 목록 화면을 연다
+        2. 반납 버튼을 누른다
+        3. "처리할 수 없습니다" 가 뜬다
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: 기대한 동작
+    validations:
+      required: true
+  - type: input
+    id: when
+    attributes:
+      label: 언제 처음 봤나요
+      placeholder: 2026-10-25 14:00 쯤
+  - type: dropdown
+    id: scope
+    attributes:
+      label: 얼마나 자주 일어나나요
+      options:
+        - 매번
+        - 가끔
+        - 한 번 봤다
+  - type: input
+    id: env
+    attributes:
+      label: 환경
+      description: 브라우저나 앱 판, 기기, 계정 종류
+  - type: dropdown
+    id: workaround
+    attributes:
+      label: 다른 방법으로 할 수 있나요
+      options:
+        - 아니요, 할 수 없다
+        - 예, 다른 방법이 있다
+        - 모르겠다

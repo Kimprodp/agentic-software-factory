@@ -1,0 +1,40 @@
+# daily-report.yml — 일일 리포트. 매일 한 번 돈다. AI 가 끼지 않는다
+#
+#   일일 리포트  사람을 기다리는 일, 출시를 기다리는 수정 수, 실패한 워크플로, 어제 진행(merge 된 PR, 새 이슈, 닫힌 이슈)을
+#             일일-리포트 채널에 알린다. 알릴 것이 없는 날은 보내지 않는다(ops-daily.js)
+#
+# 개발 중에도 돈다. 에이전트가 merge 한 변경(A2)은 이 알림으로 사람이 검토한다.
+# 전체 E2E 가 길어져 merge 마다 돌리기 어려워지면, main 에 변경이 있었던 날 밤에 도는 작업을 여기에 더한다.
+# /deploy-setup 이 이 파일을 .github/workflows/ 에 둔다. 알림 시각은 operations.md 의 일일 알림 시각으로 cron 을 고친다.
+
+name: daily-report
+
+on:
+  schedule:
+    - cron: "0 0 * * *"   # 매일 09:00 (한국 시각). UTC 로 적는다
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: read
+  pull-requests: read
+  actions: read
+
+jobs:
+  daily-report:
+    name: 일일 리포트
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .claude
+            .factory
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          FACTORY_SLACK_TOKEN: ${{ secrets.FACTORY_SLACK_TOKEN }}
+          FACTORY_CH_DAILY: ${{ secrets.FACTORY_CH_DAILY }}
+          FACTORY_WEBHOOK_URL: ${{ secrets.FACTORY_WEBHOOK_URL }}
+        run: node .claude/scripts/factory/ops-daily.js

@@ -1,0 +1,194 @@
+# deploy-prepare.yml — 배포 준비(배포 프로세스 P4-1 ~ P4-5). 배포 준비 에이전트(/deploy-prepare)를 실행해 릴리스 PR 생성까지 진행한다
+#
+#   핫픽스  "출시: 핫픽스" 라벨이 붙은 수정 PR 이 merge 되면 바로. 정규 릴리스 PR 이 열려 있어도 진행한다(핫픽스 우선, 세션이 그 PR 을 닫는다)
+#   패치    예약 시각에(패치 릴리스를 켰을 때). 그사이 merge 된 「출시: 패치」 수정이 없으면 아무것도 하지 않는다
+#           정규 릴리스 PR(release/) 이 열려 있으면 그 주는 건너뛴다. 수정은 main 에 있어 정규 릴리스에 함께 나간다
+#   패치와 핫픽스는 운영 버전 태그(v*)가 없으면(첫 출시 전) 세션을 띄우지 않고 끝낸다
+#   정규    마지막 마일스톤을 확정한 뒤 사람이 Actions 화면의 "Run workflow" 로(kind=regular). 노트북에서 /deploy-prepare 로도 한다
+#
+# 핫픽스와 패치의 출시 빌드는 운영 버전 태그에서 만든 hotfix/v<버전>, patch/v<버전> 브랜치다. 세션이 수정 PR 의 merge 커밋만 옮겨 담고 push 한다.
+# 출시 브랜치는 GitHub App 토큰으로 push 하므로 push 사건이 ci.yml 을 시작한다. 앱 토큰이 빠져 기본 토큰(GITHUB_TOKEN)으로 push 하면
+# ci.yml 이 시작되지 않으므로, 세션이 1분 안에 ci 실행을 보지 못하면 ci.yml 을 그 브랜치로 직접 실행해 이미지를 만든다.
+# 세션은 deploy-staging.yml 을 실행해 출시 빌드를 스테이징에 올리고(actions: write), 스테이징 대상 시험은 staging-test.yml(AI 없음)로 돌려
+# 결과만 읽는다(staging-run.js). 세션은 스테이징 시험 계정을 받지 않고, 스테이징이 사내망에 있어도 된다.
+# 스테이징 헬스 체크를 세션이 직접 확인하려면 스테이징 주소를 .factory/config.yaml 의 ops.network.allowed 에 둔다(인터넷에서 닿을 때).
+#
+# 세션은 릴리스 검증을 돌리고 출시 빌드 태그(candidate/v<버전>/N)와 릴리스 PR(브랜치 release/v<버전>)을 만든다. 운영에는 아무것도 반영하지 않는다.
+# 사람이 릴리스 PR 을 merge 하는 것이 P4-5 출시 판정이고, 그때 deploy-production.yml 이 운영에 반영한다.
+# 운영 접속 정보는 주지 않는다. 이슈 권한도 주지 않는다.
+#
+# /deploy-setup prod 가 이 파일을 .github/workflows/ 에 둔다. 패치 예약은 꺼진 채로 둔다. operations.md 의 패치 주기가
+# 정해져 있으면(정규 릴리스 주기가 2주를 넘으면 매주) /deploy-setup 이 아래 schedule 의 주석을 풀고 cron 을 그 주기로 고친다.
+# base 브랜치가 main 이 아니면 branches 를 고친다.
+
+name: deploy-prepare
+
+on:
+  pull_request:
+    types: [closed]
+    branches: [main]
+  # 패치 예약. 패치 릴리스를 쓰면 주석을 푼다
+  # schedule:
+  #   - cron: "0 1 * * 5"   # 패치: 매주 금요일 10:00 (한국 시각). UTC 로 적는다
+  workflow_dispatch:
+    inputs:
+      kind:
+        description: 출시 종류
+        type: choice
+        options: [regular, patch, hotfix]
+        default: regular
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-prepare
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    name: 배포 준비 에이전트
+    if: >-
+      github.event_name != 'pull_request' ||
+      (github.event.pull_request.merged == true && contains(github.event.pull_request.labels.*.name, '출시: 핫픽스'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: write
+      pull-requests: write
+      actions: write
+      packages: read
+      deployments: write
+    outputs:
+      kind: ${{ steps.kind.outputs.kind }}
+    steps:
+      - id: kind
+        env:
+          EVENT: ${{ github.event_name }}
+          INPUT_KIND: ${{ inputs.kind }}
+        run: |
+          case "$EVENT" in
+            pull_request) kind=hotfix ;;
+            schedule) kind=patch ;;
+            *) kind="$INPUT_KIND" ;;
+          esac
+          echo "kind=$kind" >> "$GITHUB_OUTPUT"
+      - id: app
+        # 팩토리 GitHub App 의 토큰. 이 토큰으로 쓴 이슈, PR, push 는 다른 워크플로(CI, 이슈 처리)를 시작한다
+        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2.2.2
+        with:
+          app-id: ${{ secrets.FACTORY_APP_ID }}
+          private-key: ${{ secrets.FACTORY_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+          permission-actions: write
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: true  # zizmor: ignore[artipacked] 세션이 이 토큰으로 push 한다
+          ref: main
+          fetch-depth: 0
+          token: ${{ steps.app.outputs.token }}
+      - id: released
+        name: 운영 버전 확인(첫 출시 전에는 패치와 핫픽스를 준비하지 않는다)
+        env:
+          KIND: ${{ steps.kind.outputs.kind }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "$KIND" != regular ] && [ -z "$(git tag -l 'v*')" ]; then
+            echo "운영 버전 태그(v*)가 없다. 첫 출시 전이라 $KIND 준비를 건너뛴다"
+            mkdir -p .factory/ops-out
+            echo '{ "none": "첫 출시 전이다(운영 버전 태그 없음)" }' > .factory/ops-out/release-result.json
+            echo "skip=1" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # 패치는 정규 릴리스가 진행 중이면 건너뛴다(열린 릴리스 PR)
+          if [ "$KIND" = patch ] && [ -n "$(gh pr list --state open --limit 100 --json headRefName --jq '.[].headRefName' | grep '^release/' || true)" ]; then
+            echo "정규 릴리스 PR 이 열려 있다. 이번 패치는 건너뛴다"
+            mkdir -p .factory/ops-out
+            echo '{ "none": "정규 릴리스가 진행 중이다. 수정은 정규 릴리스에 함께 나간다" }' > .factory/ops-out/release-result.json
+            echo "skip=1" >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.released.outputs.skip != '1'
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+      - if: steps.released.outputs.skip != '1'
+        name: Claude Code 설치(버전 고정)
+        env:
+          CLAUDE_CODE_VERSION: ${{ vars.CLAUDE_CODE_VERSION }}
+        run: node .claude/scripts/factory/claude-code.js install
+      - if: steps.released.outputs.skip != '1'
+        name: 샌드박스 도구(에이전트 명령의 바깥 네트워크 제한)
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq bubblewrap socat
+          # Ubuntu 24.04 러너는 AppArmor 가 비특권 사용자 네임스페이스를 막아 bubblewrap 이 뜨지 않는다. 막혀 있으면 푼다
+          if [ "$(sysctl -n kernel.apparmor_restrict_unprivileged_userns 2>/dev/null)" = "1" ]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+          bwrap --ro-bind / / --dev /dev --proc /proc true || { echo "::error::bubblewrap 샌드박스가 뜨지 않는다. 러너의 AppArmor 설정을 확인한다"; exit 1; }
+      # 설치 검증(verify.sh)이 비공개 이미지를 받는다. 레지스트리가 ghcr.io 가 아니면 이 프로젝트의 레지스트리로 고친다
+      - if: steps.released.outputs.skip != '1'
+        name: 이미지 저장소 로그인
+        env:
+          REGISTRY_TOKEN: ${{ github.token }}
+        run: echo "$REGISTRY_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+      # 프로젝트의 빌드와 테스트 준비(언어 설치, 의존 라이브러리 캐시, 부하 도구)를 ci.yml 과 같게 여기에 둔다
+      - name: 세션
+        if: steps.released.outputs.skip != '1'
+        env:
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          KIND: ${{ steps.kind.outputs.kind }}
+          # 릴리스 검증에 쓰는 스테이징 시험 계정이나 읽기 전용 토큰을 여기에 더한다. 운영 접속 정보는 넣지 않는다
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          node .claude/scripts/factory/ops-run.js --role release --command "/deploy-prepare $KIND"
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ops-out
+          path: .factory/ops-out/
+          if-no-files-found: ignore
+
+  notify:
+    needs: prepare
+    if: always() && needs.prepare.result != 'skipped'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - id: app
+        # 팩토리 GitHub App 의 토큰. 이 토큰으로 쓴 이슈, PR, push 는 다른 워크플로(CI, 이슈 처리)를 시작한다
+        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2.2.2
+        with:
+          app-id: ${{ secrets.FACTORY_APP_ID }}
+          private-key: ${{ secrets.FACTORY_APP_PRIVATE_KEY }}
+          permission-contents: read
+          permission-issues: write
+          permission-pull-requests: write
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .claude
+            .factory
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        continue-on-error: true
+        with:
+          name: ops-out
+          path: .factory/ops-out/
+      - env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          FACTORY_BOT_LOGIN: ${{ steps.app.outputs.app-slug }}[bot]
+          FACTORY_SLACK_TOKEN: ${{ secrets.FACTORY_SLACK_TOKEN }}
+          FACTORY_CH_DEPLOYS: ${{ secrets.FACTORY_CH_DEPLOYS }}
+          FACTORY_CH_URGENT: ${{ secrets.FACTORY_CH_URGENT }}
+          FACTORY_CH_DAILY: ${{ secrets.FACTORY_CH_DAILY }}
+          FACTORY_WEBHOOK_URL: ${{ secrets.FACTORY_WEBHOOK_URL }}
+          FACTORY_URGENT_WEBHOOK_URL: ${{ secrets.FACTORY_URGENT_WEBHOOK_URL }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          RESULT: ${{ needs.prepare.result }}
+          KIND: ${{ needs.prepare.outputs.kind }}
+        run: node .claude/scripts/factory/ops-route.js release-after --kind "$KIND" --result "$RESULT"

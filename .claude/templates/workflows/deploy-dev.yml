@@ -1,0 +1,87 @@
+# deploy-dev.yml — 개발 환경 배포. main 에 merge 될 때마다 자동으로 돈다. AI 가 끼지 않는다
+#
+# main 에 push 된 ci.yml 실행이 성공하면 시작한다. 그 실행이 만든 이미지(태그는 그 커밋)를 개발 환경에 배포한다.
+# 이미지는 다시 빌드하지 않는다. DB 변경은 배포 대상 안에서 적용하고(deploy/migrate.sh apply), 배포는 deploy/deploy.sh 가 한다.
+# 개발 환경의 설정은 deploy/deploy.dev.env(보통 STRATEGY=recreate)이고, 접속 정보는 GitHub 의 development 환경에 둔다.
+# 배포한 커밋은 GitHub 배포 기록(Deployments)에 남긴다(.claude/scripts/ship/deploy-record.js).
+# /deploy-setup dev 가 이 파일을 .github/workflows/ 에 둔다. CI 워크플로 이름이 ci 가 아니면 workflows 를 고친다.
+
+name: deploy-dev
+
+on:
+  workflow_run:  # zizmor: ignore[dangerous-triggers] main 에 push 된 ci 실행만 받고, 그 실행의 코드를 체크아웃하지 않고 이미지만 배포한다
+    workflows: [ci]
+    types: [completed]
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    # workflow_run 은 앞 실행이 실패해도 시작하므로 성공과 이벤트를 확인한다. PR 시점의 ci 실행은 이미지를 만들지 않는다
+    if: github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push'
+    # 배포 대상에 닿는 작업. 저장소 변수 DEPLOY_RUNNER 가 있으면 그 라벨의 러너(배포 전용 러너 VM)에서, 없으면 GitHub 제공 러너에서 돈다
+    runs-on: ${{ vars.DEPLOY_RUNNER || 'ubuntu-latest' }}
+    environment: development
+    concurrency:
+      group: development
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      packages: write
+      deployments: write
+      # 이미지 서명 확인(gh attestation verify)
+      attestations: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.workflow_run.head_sha }}
+          fetch-depth: 0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        # 배포 전용 러너는 이미지에 Node 가 들어 있다(deploy/runner/Dockerfile). 외부 다운로드를 하지 않도록 GitHub 호스팅 러너에서만 설치한다
+        if: vars.DEPLOY_RUNNER == ''
+        with:
+          node-version: 22
+      - name: 배포
+        env:
+          COMMIT: ${{ github.event.workflow_run.head_sha }}
+          DEPLOY_ENV: dev
+          DEPLOY_TOKEN: ${{ secrets.DEPLOY_TOKEN }}
+          # 배포 입구(deploy/server/deploy-entry.sh)로 SSH 배포할 때: 서버 주소와 서버 호스트 키(공개 값이라 environment 변수)
+          DEPLOY_HOST: ${{ vars.DEPLOY_HOST }}
+          DEPLOY_KNOWN_HOSTS: ${{ vars.DEPLOY_KNOWN_HOSTS }}
+          GH_TOKEN: ${{ github.token }}
+          IMAGE_SIGNING: ${{ vars.IMAGE_SIGNING }}
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          prev="$(node .claude/scripts/ship/deploy-record.js current --env development || true)"
+          echo "$GH_TOKEN" | node .claude/scripts/factory/registry.js login ghcr.io "$GITHUB_ACTOR"
+          if [ -f docs/engineering/services.yaml ]; then
+            bash deploy/retag.sh "$COMMIT"
+          fi
+          # CI 가 만들고 서명한 이미지인지 확인한다. 확인하지 못하면 배포하지 않는다(deploy/verify-image.sh)
+          if [ "${IMAGE_SIGNING:-attest}" = "cosign" ]; then
+            node .claude/scripts/factory/security-tools.js install "$RUNNER_TEMP/security-tools" cosign
+            export COSIGN="$RUNNER_TEMP/security-tools/cosign"
+          fi
+          bash deploy/verify-image.sh "$COMMIT"
+          id="$(node .claude/scripts/ship/deploy-record.js start --env development --commit "$COMMIT" --image "$image:$COMMIT" --version "dev-${COMMIT:0:7}")"
+          run_deploy() {
+            if [ -f docs/engineering/services.yaml ]; then
+              for s in $(node .claude/scripts/factory/services.js changed --base "${prev:-$COMMIT~1}" --head "$COMMIT"); do
+                bash deploy/migrate.sh apply "$COMMIT" "$s" || return 1
+              done
+            else
+              bash deploy/migrate.sh apply "$COMMIT" || return 1
+            fi
+            bash deploy/deploy.sh "dev-${COMMIT:0:7}" "$COMMIT" "${prev:-}"
+          }
+          set +e
+          run_deploy
+          code=$?
+          set -e
+          if [ "$code" = 0 ]; then state=success; else state=failure; fi
+          node .claude/scripts/ship/deploy-record.js finish --id "$id" --state "$state"
+          exit "$code"

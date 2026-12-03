@@ -1,0 +1,410 @@
+# issue-handle.yml — 이슈 처리(운영 프로세스 P5). 이슈에 사건이 생길 때마다 에이전트 하나를 실행한다
+#
+#   이슈 생성                         → 이슈 분류 에이전트(/issue-triage. P5-1 이슈 접수, P5-2 이슈 분류)
+#   사람이 분류 라벨을 고침            → 고친 분류로 다시 진행(🔥 장애 는 장애 대응, 🐛 버그 는 원인 분석)
+#   멤버의 명령어 댓글(첫 줄)          → /approve 기다리던 자리의 다음, /reject <사유> 보류, /retry [triage|analyze|fix] 다시 실행,
+#                                        /ask <질문> 분석 에이전트가 답, /incident 장애 대응 시작.
+#                                        장애 대응 중에는 /done <한 일>, /watch <시각>, /note <내용>, /skip(초동 조치 생략)
+#   명령어가 없는 멤버 댓글            → 실행하지 않는다. 다음 에이전트가 읽는 맥락으로 남는다
+#   신고자가 정보를 더함(정보 필요)    → 심각도가 없으면 분류부터, 있으면 원인 분석부터 다시
+#   수정 PR merge(본문에 "이슈: #번호") → 이슈를 "상태: 출시 대기" 로(AI 없음)
+#   이어 부르기(workflow_dispatch)     → 앞 에이전트가 끝나고 사람 없이 이어 갈 에이전트. incident-action.yml, incident-watch.yml 도 이 길로 부른다
+#   개선안 PR 의 판정(/approve I-n, /reject I-n <사유>) → 개선 진단 에이전트(/factory-improve apply #<PR>. P6-5 개선 반영). 실패하면 PR 의 /retry
+#
+# 한 번의 실행은 디스패처 → 에이전트 하나 → 슈퍼바이저 순이다. 디스패처(dispatcher job)는 사건을 보고 실행할 에이전트를 정하고,
+# 슈퍼바이저(supervisor job)는 에이전트가 끝난 뒤 이슈의 라벨과 대기 표시를 보고 다음 에이전트를 실행하거나 사람을 기다리며 알린다.
+# 디스패처와 슈퍼바이저는 AI 가 아니라 규칙 코드(ops-route.js)다.
+# 에이전트 job 은 권한 묶음마다 하나다. read(이슈 분류, 이슈 분석, 장애 대응 에이전트)는 바깥 사람이 쓴 이슈 글을 읽으므로 GitHub 토큰을 받지 않는다.
+# 앞 job(read-context)이 이슈와 관련 목록을 파일로 받아 두고, 세션은 이슈에 쓸 댓글, 라벨, 새 이슈를 actions.json 에 적는다.
+# 세션이 끝나면 출력을 비밀값 검사(secret-scan.js)하고, 슈퍼바이저가 검사를 통과한 행동만 이슈에 쓴다(ops-route.js post).
+# fix(버그 수정 에이전트)는 이슈를 조회하지 못하고 분석 결과의 정해진 칸만 받는다. merge 는 세션이 하지 않고, 수정 작업 수준이 A2 일 때
+# ops-run.js 가 작성자, 보호 경로, CI 를 확인하고 한다. doc(장애 보고, 배포 마감, 개선 진단, 용량 검토 에이전트)은 문서를 고쳐 PR 을 만든다.
+# job 이름은 실행한 에이전트의 이름으로 보인다. 운영 접속 정보는 어느 에이전트에도 주지 않는다.
+#
+# /deploy-setup prod 가 이 파일을 .github/workflows/ 에 두고 켜 둔다. 첫 출시 전(버전 태그 v* 가 없음)에는 이슈 사건을 처리하지 않고,
+# 릴리스 PR 의 대기 자리(P4-10 롤백 판정)에 단 답과 수동 실행만 처리한다(ops-route.js). 운영 프로세스는 첫 출시 뒤에 시작한다.
+# 필요한 비밀값(저장소): CLAUDE_CODE_OAUTH_TOKEN, FACTORY_APP_ID 와 FACTORY_APP_PRIVATE_KEY(팩토리 GitHub App), 알림 채널(FACTORY_CH_ISSUES,
+# FACTORY_CH_DEPLOYS, FACTORY_CH_URGENT, FACTORY_CH_DAILY, 개선 반영 결과의 FACTORY_CH_IMPROVE, Slack 이면 FACTORY_SLACK_TOKEN). 메신저를 정하지 않았으면 FACTORY_WEBHOOK_URL.
+# 이슈와 PR 에 쓰는 일은 모두 GitHub App 토큰으로 한다. 기본 토큰(GITHUB_TOKEN)으로 쓴 이슈, PR, merge 는 다른 워크플로를 시작하지 않기 때문이다.
+# 앱이 쓴 댓글과 라벨도 이 워크플로를 시작하지만 디스패처가 봇의 사건으로 보고 넘긴다. 사람의 사건과 실행 순서 묶음이 섞이지 않게 묶음 이름을 나눈다.
+
+name: issue-handle
+
+on:
+  issues:
+    types: [opened, labeled]
+  issue_comment:  # zizmor: ignore[dangerous-triggers] 댓글을 쓴 사람의 코드를 체크아웃하지 않는다. 명령어는 저장소 멤버만 실행한다(ops-route.js)
+    types: [created]
+  pull_request:
+    types: [closed]
+  workflow_dispatch:
+    inputs:
+      number:
+        description: 이슈 번호
+        required: true
+      command:
+        description: 부를 커맨드(예 /issue-analyze)
+        required: true
+
+permissions: {}
+
+concurrency:
+  group: issue-handle-${{ github.event.issue.number || github.event.pull_request.number || inputs.number }}${{ github.event_name != 'workflow_dispatch' && endsWith(github.actor, '[bot]') && format('-bot-{0}', github.run_id) || '' }}
+  cancel-in-progress: false
+
+jobs:
+  dispatcher:
+    name: 디스패처
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: read
+      actions: write
+    outputs:
+      command: ${{ steps.r.outputs.command }}
+      role: ${{ steps.r.outputs.role }}
+      agent: ${{ steps.r.outputs.agent }}
+      number: ${{ steps.r.outputs.number }}
+      state: ${{ steps.r.outputs.state }}
+    steps:
+      - id: app
+        # 팩토리 GitHub App 의 토큰. 이 토큰으로 쓴 이슈, PR, push 는 다른 워크플로(CI, 이슈 처리)를 시작한다
+        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2.2.2
+        with:
+          app-id: ${{ secrets.FACTORY_APP_ID }}
+          private-key: ${{ secrets.FACTORY_APP_PRIVATE_KEY }}
+          permission-issues: write
+          permission-pull-requests: read
+          permission-actions: write
+          permission-contents: read
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .claude
+            .factory
+      - id: r
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          FACTORY_BOT_LOGIN: ${{ steps.app.outputs.app-slug }}[bot]
+        run: node .claude/scripts/factory/ops-route.js route --event "$GITHUB_EVENT_PATH" --event-name "$GITHUB_EVENT_NAME" >> "$GITHUB_OUTPUT"
+
+  # 수정 세션에 넘길 입력. 이슈를 읽을 수 있는 이 작업이 분석 결과에서 정해진 칸만 꺼낸다
+  fix-input:
+    name: 버그 수정 입력 준비
+    needs: dispatcher
+    if: needs.dispatcher.outputs.role == 'fix'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: read
+    steps:
+      - id: app
+        # 팩토리 GitHub App 의 토큰. 이 토큰으로 쓴 이슈, PR, push 는 다른 워크플로(CI, 이슈 처리)를 시작한다
+        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2.2.2
+        with:
+          app-id: ${{ secrets.FACTORY_APP_ID }}
+          private-key: ${{ secrets.FACTORY_APP_PRIVATE_KEY }}
+          permission-issues: read
+          permission-contents: read
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          sparse-checkout: .claude
+      - env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          FACTORY_BOT_LOGIN: ${{ steps.app.outputs.app-slug }}[bot]
+          ISSUE_NUMBER: ${{ needs.dispatcher.outputs.number }}
+        run: node .claude/scripts/factory/ops-route.js fix-input --number "$ISSUE_NUMBER" --out fix-input/fix-input.md --error-out fix-input-error/fix-input-error.txt
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: fix-input
+          path: fix-input/fix-input.md
+      # 입력을 만들지 못하면 수정 세션이 돌지 않는다. 슈퍼바이저가 이유를 이슈 댓글에 옮긴다
+      - if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ops-out
+          path: fix-input-error/
+          if-no-files-found: ignore
+
+  # 읽기 세션에 넘길 자료. 토큰을 가진 이 작업이 이슈와 관련 목록을 파일로 받는다. AI 가 끼지 않는다
+  read-context:
+    name: 읽기 자료 준비
+    needs: dispatcher
+    if: needs.dispatcher.outputs.role == 'read'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: read
+      actions: read
+    steps:
+      - id: app
+        # 팩토리 GitHub App 의 토큰. 읽기만 한다
+        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2.2.2
+        with:
+          app-id: ${{ secrets.FACTORY_APP_ID }}
+          private-key: ${{ secrets.FACTORY_APP_PRIVATE_KEY }}
+          permission-contents: read
+          permission-issues: read
+          permission-pull-requests: read
+          permission-actions: read
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .claude
+            .factory
+      - env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          FACTORY_BOT_LOGIN: ${{ steps.app.outputs.app-slug }}[bot]
+          ISSUE_NUMBER: ${{ needs.dispatcher.outputs.number }}
+        run: node .claude/scripts/factory/ops-route.js context --number "$ISSUE_NUMBER" --out context
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ops-context
+          path: context/
+
+  read:
+    name: ${{ needs.dispatcher.outputs.agent }}
+    needs: [dispatcher, read-context]
+    if: needs.dispatcher.outputs.role == 'read'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    # GitHub 토큰을 주지 않는다. 바깥 글을 읽은 세션이 속아도 이슈, PR, 저장소에 쓸 길이 없다. 쓰는 일은 슈퍼바이저가 검사 뒤에 한다
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: ops-context
+          path: .factory/ops-out/context/
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+      - name: Claude Code 설치(버전 고정)
+        env:
+          CLAUDE_CODE_VERSION: ${{ vars.CLAUDE_CODE_VERSION }}
+        run: node .claude/scripts/factory/claude-code.js install
+      - name: 샌드박스 도구(에이전트 명령의 바깥 네트워크 제한)
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq bubblewrap socat
+          # Ubuntu 24.04 러너는 AppArmor 가 비특권 사용자 네임스페이스를 막아 bubblewrap 이 뜨지 않는다. 막혀 있으면 푼다
+          if [ "$(sysctl -n kernel.apparmor_restrict_unprivileged_userns 2>/dev/null)" = "1" ]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+          bwrap --ro-bind / / --dev /dev --proc /proc true || { echo "::error::bubblewrap 샌드박스가 뜨지 않는다. 러너의 AppArmor 설정을 확인한다"; exit 1; }
+      - name: 세션
+        env:
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          COMMAND: ${{ needs.dispatcher.outputs.command }}
+          # 원인 분석과 서비스 정상화 확인에 쓰는 읽기 전용 토큰(모니터링, 오류 추적)을 여기에 더한다. 운영 접속 정보는 넣지 않는다
+        run: node .claude/scripts/factory/ops-run.js --role read --command "$COMMAND"
+      - name: 출력 비밀값 검사
+        # 세션 출력에 비밀값으로 보이는 문자열이 있으면 가리고 secret-found.json 을 남긴다. 슈퍼바이저는 그때 아무것도 게시하지 않는다
+        if: always()
+        run: node .claude/scripts/factory/secret-scan.js dir .factory/ops-out --redact --report .factory/ops-out/secret-found.json
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ops-out
+          path: |
+            .factory/ops-out/
+            !.factory/ops-out/context/
+          if-no-files-found: ignore
+
+  fix:
+    name: ${{ needs.dispatcher.outputs.agent }}
+    needs: [dispatcher, fix-input]
+    if: needs.dispatcher.outputs.role == 'fix'
+    runs-on: ubuntu-latest
+    # 세션 뒤 A2 merge 는 PR 의 CI 를 최대 30분 기다린다
+    timeout-minutes: 90
+    # 이슈 권한을 주지 않는다. 앱 토큰도 이 작업에서는 내용과 PR 만 쓸 수 있게 좁힌다. 워크플로 파일(.github/workflows/)을 바꾸는 push 는 앱 토큰에 workflows 권한이 없어 GitHub 가 거절한다
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - id: app
+        # 팩토리 GitHub App 의 토큰. 이 토큰으로 쓴 이슈, PR, push 는 다른 워크플로(CI, 이슈 처리)를 시작한다
+        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2.2.2
+        with:
+          app-id: ${{ secrets.FACTORY_APP_ID }}
+          private-key: ${{ secrets.FACTORY_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: true  # zizmor: ignore[artipacked] 세션이 이 토큰으로 push 한다
+          fetch-depth: 0
+          token: ${{ steps.app.outputs.token }}
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: fix-input
+          path: .factory/ops-out/
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+      - name: Claude Code 설치(버전 고정)
+        env:
+          CLAUDE_CODE_VERSION: ${{ vars.CLAUDE_CODE_VERSION }}
+        run: node .claude/scripts/factory/claude-code.js install
+      - name: 샌드박스 도구(에이전트 명령의 바깥 네트워크 제한)
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq bubblewrap socat
+          # Ubuntu 24.04 러너는 AppArmor 가 비특권 사용자 네임스페이스를 막아 bubblewrap 이 뜨지 않는다. 막혀 있으면 푼다
+          if [ "$(sysctl -n kernel.apparmor_restrict_unprivileged_userns 2>/dev/null)" = "1" ]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+          bwrap --ro-bind / / --dev /dev --proc /proc true || { echo "::error::bubblewrap 샌드박스가 뜨지 않는다. 러너의 AppArmor 설정을 확인한다"; exit 1; }
+      # 프로젝트의 빌드와 테스트 준비(언어 설치, 의존 라이브러리 캐시)를 ci.yml 과 같게 여기에 둔다
+      - name: 세션
+        env:
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          COMMAND: ${{ needs.dispatcher.outputs.command }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          node .claude/scripts/factory/ops-run.js --role fix --command "$COMMAND"
+      - name: 출력 비밀값 검사
+        if: always()
+        run: node .claude/scripts/factory/secret-scan.js dir .factory/ops-out --redact --report .factory/ops-out/secret-found.json
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ops-out
+          path: |
+            .factory/ops-out/
+            !.factory/ops-out/fix-input.md
+          if-no-files-found: ignore
+
+  doc:
+    name: ${{ needs.dispatcher.outputs.agent }}
+    needs: dispatcher
+    if: needs.dispatcher.outputs.role == 'doc'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: write
+      issues: write
+      pull-requests: write
+      actions: write
+    steps:
+      - id: app
+        # 팩토리 GitHub App 의 토큰. 이 토큰으로 쓴 이슈, PR, push 는 다른 워크플로(CI, 이슈 처리)를 시작한다
+        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2.2.2
+        with:
+          app-id: ${{ secrets.FACTORY_APP_ID }}
+          private-key: ${{ secrets.FACTORY_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-issues: write
+          permission-pull-requests: write
+          permission-actions: write
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: true  # zizmor: ignore[artipacked] 세션이 이 토큰으로 push 한다
+          fetch-depth: 0
+          token: ${{ steps.app.outputs.token }}
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+      - name: Claude Code 설치(버전 고정)
+        env:
+          CLAUDE_CODE_VERSION: ${{ vars.CLAUDE_CODE_VERSION }}
+        run: node .claude/scripts/factory/claude-code.js install
+      - name: 샌드박스 도구(에이전트 명령의 바깥 네트워크 제한)
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq bubblewrap socat
+          # Ubuntu 24.04 러너는 AppArmor 가 비특권 사용자 네임스페이스를 막아 bubblewrap 이 뜨지 않는다. 막혀 있으면 푼다
+          if [ "$(sysctl -n kernel.apparmor_restrict_unprivileged_userns 2>/dev/null)" = "1" ]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+          bwrap --ro-bind / / --dev /dev --proc /proc true || { echo "::error::bubblewrap 샌드박스가 뜨지 않는다. 러너의 AppArmor 설정을 확인한다"; exit 1; }
+      - name: 세션
+        env:
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          COMMAND: ${{ needs.dispatcher.outputs.command }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          node .claude/scripts/factory/ops-run.js --role doc --command "$COMMAND"
+      - name: 출력 비밀값 검사
+        if: always()
+        run: node .claude/scripts/factory/secret-scan.js dir .factory/ops-out --redact --report .factory/ops-out/secret-found.json
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ops-out
+          path: .factory/ops-out/
+          if-no-files-found: ignore
+
+  # 슈퍼바이저. 에이전트가 끝난 뒤: 이어 갈 에이전트를 실행하고 사람에게 알린다. AI 가 끼지 않는다
+  supervisor:
+    name: 슈퍼바이저
+    needs: [dispatcher, fix-input, read-context, read, fix, doc]
+    if: always() && needs.dispatcher.outputs.command != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+      actions: write
+    steps:
+      - id: app
+        # 팩토리 GitHub App 의 토큰. 이 토큰으로 쓴 이슈, PR, push 는 다른 워크플로(CI, 이슈 처리)를 시작한다
+        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2.2.2
+        with:
+          app-id: ${{ secrets.FACTORY_APP_ID }}
+          private-key: ${{ secrets.FACTORY_APP_PRIVATE_KEY }}
+          permission-contents: read
+          permission-issues: write
+          permission-pull-requests: write
+          permission-actions: write
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .claude
+            .factory
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        continue-on-error: true
+        with:
+          name: ops-out
+          path: .factory/ops-out/
+      - name: 읽기 세션의 행동 게시
+        # 읽기 세션이 actions.json 에 적은 댓글, 라벨, 새 이슈를 검사해 쓴다. 출력에 비밀값으로 보이는 문자열이 있었으면 쓰지 않고 멈춘다
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          FACTORY_BOT_LOGIN: ${{ steps.app.outputs.app-slug }}[bot]
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          NUMBER: ${{ needs.dispatcher.outputs.number }}
+          COMMAND: ${{ needs.dispatcher.outputs.command }}
+        run: node .claude/scripts/factory/ops-route.js post --number "$NUMBER" --command "$COMMAND"
+      - env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          FACTORY_BOT_LOGIN: ${{ steps.app.outputs.app-slug }}[bot]
+          FACTORY_SLACK_TOKEN: ${{ secrets.FACTORY_SLACK_TOKEN }}
+          FACTORY_CH_ISSUES: ${{ secrets.FACTORY_CH_ISSUES }}
+          FACTORY_CH_DEPLOYS: ${{ secrets.FACTORY_CH_DEPLOYS }}
+          FACTORY_CH_URGENT: ${{ secrets.FACTORY_CH_URGENT }}
+          FACTORY_CH_DAILY: ${{ secrets.FACTORY_CH_DAILY }}
+          FACTORY_CH_IMPROVE: ${{ secrets.FACTORY_CH_IMPROVE }}
+          FACTORY_WEBHOOK_URL: ${{ secrets.FACTORY_WEBHOOK_URL }}
+          FACTORY_URGENT_WEBHOOK_URL: ${{ secrets.FACTORY_URGENT_WEBHOOK_URL }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          RESULT: ${{ (needs.read.result == 'success' || needs.fix.result == 'success' || needs.doc.result == 'success') && 'success' || 'failure' }}
+          NUMBER: ${{ needs.dispatcher.outputs.number }}
+          COMMAND: ${{ needs.dispatcher.outputs.command }}
+          STATE: ${{ needs.dispatcher.outputs.state }}
+        run: node .claude/scripts/factory/ops-route.js after --number "$NUMBER" --command "$COMMAND" --state "$STATE" --result "$RESULT"

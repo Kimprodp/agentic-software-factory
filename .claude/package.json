@@ -1,0 +1,11 @@
+{
+  "name": "sw-factory-runtime",
+  "version": "0.1.0",
+  "private": true,
+  "description": "팩토리 런타임 의존성. 사용자 프로젝트 node_modules 와 격리됨.",
+  "dependencies": {
+    "playwright": "^1.45.0",
+    "axe-core": "^4.10.0",
+    "yaml": "^2.8.0"
+  }
+}

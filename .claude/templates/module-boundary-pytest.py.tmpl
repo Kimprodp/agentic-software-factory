@@ -1,0 +1,126 @@
+"""모듈 경계 시험. 모듈은 모듈 카탈로그(docs/engineering/module-catalog.yaml)가 허용한 모듈에만 의존한다.
+
+소스를 import 하지 않고 ast 로 읽어 확인한다.
+- 방향: 모듈 A 의 파일이 모듈 B 를 import 하면, B 는 카탈로그에서 A 가 의존해도 되는 모듈이어야 한다
+  (동기 호출 calls 와, 구독하는 이벤트를 발행하는 모듈)
+- 공개 경계: 다른 모듈은 그 모듈의 패키지(__init__.py 가 내보낸 이름)로만 import 한다.
+  하위 모듈을 직접 import 해도 되는 모듈(OPEN_MODULES, 여러 모듈이 함께 쓰는 공통 기반)은 예외다
+카탈로그 밖의 파일(앱 조립, 운영 명령 같은 진입점)은 검사하지 않는다. 제품 고유 규칙(SQL 위치 등)은 별도 시험에 둔다.
+"""
+
+import ast
+from pathlib import Path
+
+# {{CONFIG}}
+
+
+def _find_root() -> Path:
+    here = Path(__file__).resolve()
+    first = next(iter(MODULE_PATHS.values()))
+    for parent in here.parents:
+        if (parent / first).is_dir():
+            return parent
+    raise AssertionError(f"모듈 경로를 찾지 못했다: {first}. 카탈로그의 code 를 확인한다")
+
+
+def _exported_names(package_dir: Path) -> set[str]:
+    init = package_dir / "__init__.py"
+    if not init.is_file():
+        return set()
+    names: set[str] = set()
+    for node in ast.parse(init.read_text(encoding="utf-8")).body:
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            names.update((a.asname or a.name).split(".")[0] for a in node.names)
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            names.add(node.name)
+        elif isinstance(node, ast.Assign):
+            names.update(t.id for t in node.targets if isinstance(t, ast.Name))
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+            names.add(node.target.id)
+    return names
+
+
+def _package_dir(root: Path, dotted: str) -> Path | None:
+    for module, package in MODULE_PACKAGES.items():
+        if dotted == package or dotted.startswith(package + "."):
+            rest = dotted[len(package) :].strip(".")
+            return root / MODULE_PATHS[module] / Path(*rest.split(".")) if rest else root / MODULE_PATHS[module]
+    return None
+
+
+def _resolve_from(root: Path, base: str, name: str) -> str:
+    """`from base import name` 이 가리키는 점 이름. 하위 모듈이면 base.name, 내보낸 이름이면 base"""
+    if name == "*":
+        return base
+    package_dir = _package_dir(root, base)
+    if package_dir is None or not package_dir.is_dir():
+        return base
+    if name in _exported_names(package_dir):
+        return base
+    if (package_dir / f"{name}.py").is_file() or (package_dir / name).is_dir():
+        return f"{base}.{name}"
+    return base
+
+
+def import_targets(root: Path, tree: ast.AST, dotted_file: str) -> list[tuple[int, str]]:
+    """파일의 import 가 가리키는 (줄, 점 이름). 상대 import 는 절대 이름으로 푼다"""
+    out: list[tuple[int, str]] = []
+    package = dotted_file.split(".")[:-1]
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            out.extend((node.lineno, a.name) for a in node.names)
+        elif isinstance(node, ast.ImportFrom):
+            if node.level:
+                base_parts = package[: len(package) - (node.level - 1)] if node.level > 1 else package
+                base = ".".join([*base_parts, *([node.module] if node.module else [])])
+            else:
+                base = node.module or ""
+            out.extend((node.lineno, _resolve_from(root, base, a.name)) for a in node.names)
+    return out
+
+
+def owner(dotted: str) -> str | None:
+    for module, package in MODULE_PACKAGES.items():
+        if dotted == package or dotted.startswith(package + "."):
+            return module
+    return None
+
+
+def check_import(source: str, target: str) -> str | None:
+    """import 하나의 위반 이유. 위반이 아니면 None"""
+    target_module = owner(target)
+    if target_module is None or target_module == source:
+        return None
+    if target_module not in ALLOWED[source]:
+        allowed = ", ".join(sorted(ALLOWED[source])) or "없음"
+        return f"방향 위반 {source} → {target_module}(허용: {allowed})"
+    if target != MODULE_PACKAGES[target_module] and target_module not in OPEN_MODULES:
+        return f"{target_module} 의 하위 모듈 import. {MODULE_PACKAGES[target_module]} 에서 import 한다"
+    return None
+
+
+def find_violations(root: Path) -> list[str]:
+    violations: list[str] = []
+    for module, rel in MODULE_PATHS.items():
+        for path in sorted((root / rel).rglob("*.py")):
+            sub = path.relative_to(root / rel).with_suffix("").parts
+            dotted = ".".join([MODULE_PACKAGES[module], *[p for p in sub if p != "__init__"]])
+            if sub and sub[-1] == "__init__":
+                dotted += ".__init__"
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+            for line, target in import_targets(root, tree, dotted):
+                reason = check_import(module, target)
+                if reason:
+                    violations.append(f"{path.relative_to(root).as_posix()}:{line} {target} — {reason}")
+    return violations
+
+
+def test_module_paths_exist():
+    root = _find_root()
+    missing = [rel for rel in MODULE_PATHS.values() if not (root / rel).is_dir()]
+    assert not missing, f"카탈로그의 모듈 경로가 없다: {missing}"
+
+
+def test_module_boundaries():
+    violations = find_violations(_find_root())
+    assert not violations, "모듈 경계 위반:\n" + "\n".join(violations)

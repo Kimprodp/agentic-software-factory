@@ -1,0 +1,111 @@
+# factory-improve.yml — 개선 진단(개선 프로세스 P6). 매월과 SEV1 장애 뒤에 개선 진단 에이전트(/factory-improve)를 실행한다
+#
+#   지난 개선안의 효과를 확인하고(P6-1), 운영 신호(ops-signals.js)와 저장소의 기록으로 반복되는 실수를 찾아(P6-2)
+#   개선안을 쓴다(P6-3). 개선안이 있으면 PR(브랜치 ops/improve-<연-월>)로 올리고 사람의 판정(P6-4)을 기다린다.
+#   열린 개선안 PR 이 있으면 새 PR 을 만들지 않고 그 PR 에 이어 쓴다.
+#   사람이 그 PR 에 판정 명령을 남기면(/approve I-2611-1, /reject I-2611-2 <사유>) 이슈 처리 워크플로(issue-handle.yml)가
+#   /factory-improve apply 로 같은 PR 에 반영한다(P6-5). 모두 판정되면 사람이 PR 을 merge 한다.
+#   개선안 없이 효과 확인 결과나 팩토리 결함 보고만 있으면 판정 없는 기록 PR 을 만든다.
+#   기록할 것이 없으면 아무것도 만들지 않고 알리지 않는다.
+#   신호 기간은 개선 백로그의 「마지막 운영 진단」 다음 날부터다(늦게 돌거나 다시 돌려도 겹치거나 비지 않는다).
+# SEV1 장애 사후 보고 직후에는 장애 보고 에이전트(/incident-close)가 장애 이슈 번호로 이 워크플로를 실행한다(그 장애 범위로 진단).
+#
+# 운영 접속 정보와 Claude 외 비밀값은 주지 않는다. 첫 출시의 P4-11 출시 마감이 켠다(그 전에는 개발 중 진단을 마일스톤 마감이 한다).
+# /deploy-setup 이 이 파일을 .github/workflows/ 에 두고 꺼 둔다.
+
+name: factory-improve
+
+on:
+  schedule:
+    - cron: "0 1 1 * *"   # 매월 1일 10:00 (한국 시각). UTC 로 적는다
+  workflow_dispatch:
+    inputs:
+      incident:
+        description: 진단 범위로 삼을 장애 이슈 번호(비우면 지난 운영 진단 이후)
+        required: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: factory-improve
+  cancel-in-progress: false
+
+jobs:
+  improve:
+    name: 개선 진단 에이전트
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: write
+      issues: write
+      pull-requests: write
+      actions: read
+    steps:
+      - id: app
+        # 팩토리 GitHub App 의 토큰. 이 토큰으로 쓴 이슈, PR, push 는 다른 워크플로(CI, 이슈 처리)를 시작한다
+        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2.2.2
+        with:
+          app-id: ${{ secrets.FACTORY_APP_ID }}
+          private-key: ${{ secrets.FACTORY_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-issues: write
+          permission-pull-requests: write
+          permission-actions: read
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: true  # zizmor: ignore[artipacked] 세션이 이 토큰으로 push 한다
+          fetch-depth: 0
+          token: ${{ steps.app.outputs.token }}
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+      - name: Claude Code 설치(버전 고정)
+        env:
+          CLAUDE_CODE_VERSION: ${{ vars.CLAUDE_CODE_VERSION }}
+        run: node .claude/scripts/factory/claude-code.js install
+      - name: 샌드박스 도구(에이전트 명령의 바깥 네트워크 제한)
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq bubblewrap socat
+          # Ubuntu 24.04 러너는 AppArmor 가 비특권 사용자 네임스페이스를 막아 bubblewrap 이 뜨지 않는다. 막혀 있으면 푼다
+          if [ "$(sysctl -n kernel.apparmor_restrict_unprivileged_userns 2>/dev/null)" = "1" ]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+          bwrap --ro-bind / / --dev /dev --proc /proc true || { echo "::error::bubblewrap 샌드박스가 뜨지 않는다. 러너의 AppArmor 설정을 확인한다"; exit 1; }
+      - name: 세션
+        env:
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          INCIDENT: ${{ inputs.incident }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          case "$INCIDENT" in ''|*[!0-9]*) scope="" ;; *) scope=" #$INCIDENT" ;; esac
+          # 장애 범위 진단이면 아직 merge 전인 장애 사후 보고(브랜치 ops/incident-<번호>)를 .factory/ops-out/incident-report/ 에 꺼내 둔다
+          if [ -n "$scope" ] && git fetch -q origin "ops/incident-$INCIDENT" 2>/dev/null; then
+            mkdir -p .factory/ops-out/incident-report
+            git diff --name-only HEAD...FETCH_HEAD -- docs/progress/incidents/ | while IFS= read -r f; do
+              git show "FETCH_HEAD:$f" > ".factory/ops-out/incident-report/$(basename "$f")"
+            done
+          fi
+          node .claude/scripts/factory/ops-run.js --role doc --command "/factory-improve${scope}"
+      - name: 이어 갈 것과 알림
+        if: always()
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          FACTORY_BOT_LOGIN: ${{ steps.app.outputs.app-slug }}[bot]
+          FACTORY_SLACK_TOKEN: ${{ secrets.FACTORY_SLACK_TOKEN }}
+          FACTORY_CH_IMPROVE: ${{ secrets.FACTORY_CH_IMPROVE }}
+          FACTORY_CH_URGENT: ${{ secrets.FACTORY_CH_URGENT }}
+          FACTORY_CH_DAILY: ${{ secrets.FACTORY_CH_DAILY }}
+          FACTORY_WEBHOOK_URL: ${{ secrets.FACTORY_WEBHOOK_URL }}
+          FACTORY_URGENT_WEBHOOK_URL: ${{ secrets.FACTORY_URGENT_WEBHOOK_URL }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          RESULT: ${{ job.status }}
+        run: node .claude/scripts/factory/ops-route.js after --result-file .factory/ops-out/improve-result.json --command "/factory-improve" --state "" --result "$RESULT"
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ops-out
+          path: .factory/ops-out/
+          if-no-files-found: ignore

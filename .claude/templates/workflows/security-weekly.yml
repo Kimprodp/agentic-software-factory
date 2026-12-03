@@ -1,0 +1,253 @@
+# security-weekly.yml — 주간 보안 점검. AI 가 끼지 않는다. 결과를 일일-리포트 채널에 리포트로, 찾은 것이 있으면 요청으로 보낸다
+#
+#   비밀값 전체 기록     저장소의 모든 커밋에서 비밀값(gitleaks). CI 는 새 커밋만 보므로 규칙이 늘어난 뒤 옛 커밋은 여기서 잡는다
+#   운영 이미지 재검사   운영에서 도는 이미지를 지금의 취약점 정보로 다시 검사(grype). 배포 뒤 새로 알려진 취약점을 잡는다
+#   서버 설정 점검       infra/ansible/server.yml 을 --check --diff 로 적용해 보고 바뀔 항목이 있으면 알린다(누가 서버를 손으로 고침)
+#                        저장소 변수 INFRA_DRIFT=true 이고 infra 환경에 관리 계정 키(INFRA_SSH_KEY)가 있을 때만. 배포 전용 러너에서 돈다
+#                        INFRA_DRIFT 가 꺼져 있고 infra/ansible/server.yml 이 있으면, 노트북 점검(infra/ansible/check.sh)이 기록한
+#                        마지막 점검 날짜(저장소 변수 INFRA_LAST_CHECK)가 security.drift_remind_days(기본 90일)보다 오래됐을 때 실행할 명령과 함께 알린다
+#   저장소 설정 점검     셀프호스티드 러너, 배포 키, 공개 범위, main 보호 규칙, 환경, 웹훅을 기준선(.factory/security-baseline.json)과 비교
+#
+# 첫 출시의 P4-11 출시 마감이 켠다(gh workflow enable security-weekly.yml). /deploy-setup prod 가 이 파일을 .github/workflows/ 에 두고 꺼 둔다.
+
+name: security-weekly
+
+on:
+  schedule:
+    - cron: "0 0 * * 1"   # 매주 월요일 09:00 (한국 시각). UTC 로 적는다
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: security-weekly
+  cancel-in-progress: false
+
+jobs:
+  secrets:
+    name: 비밀값 전체 기록
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    outputs:
+      found: ${{ steps.scan.outputs.found }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+      - id: scan
+        run: |
+          node .claude/scripts/factory/security-tools.js install "$RUNNER_TEMP/security-tools" gitleaks
+          set +e
+          "$RUNNER_TEMP/security-tools/gitleaks" git --no-banner --redact --report-format json --report-path "$RUNNER_TEMP/gitleaks.json" .
+          code=$?
+          set -e
+          [ "$code" = 0 ] || [ "$code" = 1 ] || { echo "gitleaks 가 실행되지 않았다(종료 코드 $code)"; exit 1; }
+          found="$(node -e "const r=JSON.parse(require('fs').readFileSync(process.argv[1],'utf8')||'[]');console.log(r.length)" "$RUNNER_TEMP/gitleaks.json")"
+          echo "found=$found" >> "$GITHUB_OUTPUT"
+          echo "비밀값 의심 $found 건(값은 가려서 기록)" >> "$GITHUB_STEP_SUMMARY"
+
+  image:
+    name: 운영 이미지 재검사
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: read
+      deployments: read
+    outputs:
+      found: ${{ steps.scan.outputs.found }}
+      image: ${{ steps.scan.outputs.image }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+      - id: scan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REGISTRY_TOKEN: ${{ github.token }}
+        run: |
+          commit="$(node .claude/scripts/ship/deploy-record.js current --env production || true)"
+          if [ -z "$commit" ]; then echo "운영 배포 기록이 없다"; echo "found=" >> "$GITHUB_OUTPUT"; exit 0; fi
+          echo "$REGISTRY_TOKEN" | node .claude/scripts/factory/registry.js login ghcr.io "$GITHUB_ACTOR"
+          node .claude/scripts/factory/security-tools.js install "$RUNNER_TEMP/security-tools" grype
+          if [ -f docs/engineering/services.yaml ]; then images="$(node .claude/scripts/factory/services.js images)"; else images="ghcr.io/${GITHUB_REPOSITORY,,}"; fi
+          total=0
+          for img in $images; do
+            # 고칠 버전이 나온 HIGH, CRITICAL 만 센다. 받아들이기로 한 것은 .grype.yaml 의 ignore 에 이유와 함께 적는다
+            "$RUNNER_TEMP/security-tools/grype" "registry:$img:$commit" --only-fixed -o json > "$RUNNER_TEMP/grype.json"
+            n="$(node -e "const r=JSON.parse(require('fs').readFileSync(process.argv[1],'utf8'));console.log((r.matches||[]).filter(m=>['High','Critical'].includes(m.vulnerability.severity)).length)" "$RUNNER_TEMP/grype.json")"
+            echo "$img:$commit 고칠 수 있는 HIGH, CRITICAL $n 건" >> "$GITHUB_STEP_SUMMARY"
+            total=$(( total + n ))
+          done
+          echo "found=$total" >> "$GITHUB_OUTPUT"
+          echo "image=${commit:0:7}" >> "$GITHUB_OUTPUT"
+
+  drift:
+    name: 서버 설정 점검
+    if: vars.INFRA_DRIFT == 'true'
+    # 배포 대상에 닿는 작업이라 배포 전용 러너에서 돈다. 관리 계정 키는 infra 환경에만 둔다
+    runs-on: ${{ vars.DEPLOY_RUNNER || 'ubuntu-latest' }}
+    environment: infra
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    outputs:
+      changed: ${{ steps.check.outputs.changed }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - id: check
+        env:
+          INFRA_SSH_KEY: ${{ secrets.INFRA_SSH_KEY }}
+          INFRA_KNOWN_HOSTS: ${{ vars.INFRA_KNOWN_HOSTS }}
+        run: |
+          command -v ansible-playbook > /dev/null || { echo "ansible 이 없다(배포 전용 러너 이미지에 들어 있다)"; exit 1; }
+          d="$(mktemp -d "$RUNNER_TEMP/infra.XXXXXX")"
+          trap 'rm -rf "$d"' EXIT
+          printf '%s\n' "$INFRA_SSH_KEY" > "$d/key"; chmod 600 "$d/key"
+          printf '%s\n' "$INFRA_KNOWN_HOSTS" > "$d/known_hosts"
+          export ANSIBLE_HOST_KEY_CHECKING=True
+          export ANSIBLE_SSH_ARGS="-o UserKnownHostsFile=$d/known_hosts -o StrictHostKeyChecking=yes -o IdentitiesOnly=yes"
+          set +e
+          ansible-playbook -i infra/ansible/inventory.ini infra/ansible/server.yml --check --diff --private-key "$d/key" > "$d/out.txt" 2>&1
+          code=$?
+          set -e
+          tail -n 40 "$d/out.txt" >> "$GITHUB_STEP_SUMMARY"
+          [ "$code" = 0 ] || { echo "점검을 실행하지 못했다(종료 코드 $code)"; exit 1; }
+          changed="$(grep -o 'changed=[0-9]*' "$d/out.txt" | cut -d= -f2 | awk '{s+=$1} END {print s+0}')"
+          echo "changed=$changed" >> "$GITHUB_OUTPUT"
+
+  drift-remind:
+    name: 서버 설정 점검 알림
+    # 서버 설정 점검을 노트북에서 하는 프로젝트(INFRA_DRIFT 꺼짐, infra/ansible/server.yml 있음)에서 마지막 점검(INFRA_LAST_CHECK)이 오래되면 알린다
+    if: vars.INFRA_DRIFT != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      message: ${{ steps.check.outputs.message }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+      - id: check
+        env:
+          INFRA_DRIFT: ${{ vars.INFRA_DRIFT }}
+          INFRA_LAST_CHECK: ${{ vars.INFRA_LAST_CHECK }}
+        run: |
+          msg="$(node .claude/scripts/factory/security-audit.js drift-remind)"
+          echo "message=$msg" >> "$GITHUB_OUTPUT"
+          [ -z "$msg" ] || echo "$msg" >> "$GITHUB_STEP_SUMMARY"
+
+  settings:
+    name: 저장소 설정 점검
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      diffs: ${{ steps.audit.outputs.diffs }}
+    steps:
+      - id: app
+        # 관리 설정을 읽기만 하는 토큰(러너, 배포 키, 보호 규칙, 환경, 웹훅)
+        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2.2.2
+        with:
+          app-id: ${{ secrets.FACTORY_APP_ID }}
+          private-key: ${{ secrets.FACTORY_APP_PRIVATE_KEY }}
+          permission-administration: read
+          permission-metadata: read
+          permission-contents: read
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+      - id: audit
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+        run: |
+          node .claude/scripts/factory/security-audit.js snapshot > "$RUNNER_TEMP/current.json"
+          node .claude/scripts/factory/security-audit.js compare .factory/security-baseline.json "$RUNNER_TEMP/current.json" > "$RUNNER_TEMP/diffs.txt"
+          # 설정 github.plan 과 실제 요금제의 대조, free 면 PR 을 거치지 않은 main 커밋
+          node .claude/scripts/factory/security-audit.js plan-check >> "$RUNNER_TEMP/diffs.txt"
+          cat "$RUNNER_TEMP/diffs.txt" >> "$GITHUB_STEP_SUMMARY"
+          {
+            echo "diffs<<EOF_DIFFS"
+            head -n 20 "$RUNNER_TEMP/diffs.txt"
+            echo "EOF_DIFFS"
+          } >> "$GITHUB_OUTPUT"
+
+  report:
+    name: 결과 알림
+    needs: [secrets, image, drift, drift-remind, settings]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .claude
+            .factory
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+      - env:
+          SECRETS_RESULT: ${{ needs.secrets.result }}
+          SECRETS_FOUND: ${{ needs.secrets.outputs.found }}
+          IMAGE_RESULT: ${{ needs.image.result }}
+          IMAGE_FOUND: ${{ needs.image.outputs.found }}
+          IMAGE_COMMIT: ${{ needs.image.outputs.image }}
+          DRIFT_RESULT: ${{ needs.drift.result }}
+          DRIFT_CHANGED: ${{ needs.drift.outputs.changed }}
+          DRIFT_REMIND: ${{ needs.drift-remind.outputs.message }}
+          SETTINGS_RESULT: ${{ needs.settings.result }}
+          SETTINGS_DIFFS: ${{ needs.settings.outputs.diffs }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          FACTORY_SLACK_TOKEN: ${{ secrets.FACTORY_SLACK_TOKEN }}
+          FACTORY_CH_DAILY: ${{ secrets.FACTORY_CH_DAILY }}
+          FACTORY_WEBHOOK_URL: ${{ secrets.FACTORY_WEBHOOK_URL }}
+        run: |
+          bullets=()
+          attention=0
+          state() { case "$1" in success) echo "$2" ;; skipped) echo "건너뜀" ;; *) attention=1; echo "점검 실패($1)" ;; esac; }
+          s="$(state "$SECRETS_RESULT" "의심 ${SECRETS_FOUND:-0}건")"; bullets+=(--bullet "비밀값 전체 기록: $s")
+          [ "${SECRETS_FOUND:-0}" = 0 ] || attention=1
+          if [ -z "$IMAGE_FOUND" ] && [ "$IMAGE_RESULT" = success ]; then i="운영 배포 기록 없음"; else i="$(state "$IMAGE_RESULT" "고칠 수 있는 HIGH, CRITICAL ${IMAGE_FOUND:-0}건(${IMAGE_COMMIT})")"; fi
+          bullets+=(--bullet "운영 이미지 재검사: $i")
+          [ "${IMAGE_FOUND:-0}" = 0 ] || attention=1
+          if [ -n "$DRIFT_REMIND" ]; then
+            bullets+=(--bullet "서버 설정 점검: $DRIFT_REMIND"); attention=1
+          else
+            d="$(state "$DRIFT_RESULT" "바뀔 항목 ${DRIFT_CHANGED:-0}개")"; bullets+=(--bullet "서버 설정 점검: $d")
+            [ "${DRIFT_CHANGED:-0}" = 0 ] || attention=1
+          fi
+          if [ "$SETTINGS_RESULT" = success ] && [ -z "$SETTINGS_DIFFS" ]; then g="기준선과 같음"; else g="$(state "$SETTINGS_RESULT" "달라짐")"; fi
+          bullets+=(--bullet "저장소 설정 점검: $g")
+          while IFS= read -r line; do [ -n "$line" ] && { bullets+=(--bullet "  $line"); attention=1; }; done <<< "$SETTINGS_DIFFS"
+          if [ "$attention" = 1 ]; then
+            node .claude/scripts/factory/messenger.js send --channel daily --level request --role incident --type "보안 점검" \
+              --summary "확인할 항목이 있습니다" "${bullets[@]}" --action "실행 요약을 보고 침해 흔적인지 의도한 변경인지 판단해 주세요" --link "$RUN_URL" || true
+          else
+            node .claude/scripts/factory/messenger.js send --channel daily --level report --type "보안 점검" \
+              --summary "이상 없음" "${bullets[@]}" --link "$RUN_URL" || true
+          fi

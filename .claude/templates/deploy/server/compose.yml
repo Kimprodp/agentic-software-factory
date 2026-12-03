@@ -1,0 +1,64 @@
+# deploy/server/compose.yml — 배포 대상 서버(VM)의 실행 구성. 배포 입구(deploy-entry.sh)가 이 파일로 서비스를 교체한다
+#
+# 이미지 값은 배포 입구가 넘기는 <서비스 대문자>_IMAGE_REF(이미지@다이제스트)다. 태그로 받지 않는다.
+# 컨테이너 보안 기본값: 일반 사용자로 실행, 읽기 전용 파일 시스템(쓰기가 필요한 곳만 tmpfs), 커널 권한 모두 제거,
+# 권한 상승 금지, 헬스 체크, 자원 상한. 앱이 다른 쓰기 위치나 권한이 꼭 필요하면 그 항목만 더하고 이유를 주석으로 남긴다.
+# DB 를 같은 서버의 컨테이너로 두는 경우의 예다. 관리형 DB 를 쓰면 db 서비스를 지운다.
+
+services:
+  app:
+    image: ${APP_IMAGE_REF:?배포 입구가 넘기는 이미지 다이제스트}
+    restart: unless-stopped
+    env_file: /etc/<앱>/env
+    environment:
+      APP_VERSION: ${APP_APP_VERSION:-unknown}
+    user: "10001:10001"
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 512
+    mem_limit: 1g
+    cpus: 1.0
+    ports:
+      - "127.0.0.1:8080:8080"   # 앞단 프록시(nginx 등)만 접속한다. 바깥에 직접 열지 않는다
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/health"]
+      interval: 15s
+      timeout: 3s
+      retries: 5
+      start_period: 60s
+    depends_on:
+      db:
+        condition: service_healthy
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "5" }
+
+  db:
+    # 공식 이미지를 다이제스트로 고정한다. 올릴 때: node .claude/scripts/factory/registry.js digest mysql:8.4 (2026-11-03 확인 값)
+    image: mysql:8.4@sha256:a81d043930e51745522bd5c430961cf8286f0a23f0a9a2a6e0108f7ea71b0902
+    restart: unless-stopped
+    env_file: /etc/<앱>/db.env
+    # DB 이미지의 시작 스크립트는 처음에 root 로 데이터 폴더 권한을 맞춘 뒤 DB 사용자로 내려간다. 그 일에 필요한 권한만 남긴다
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, SETGID, SETUID]
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 512
+    mem_limit: 2g
+    volumes:
+      - db-data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "--silent"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "5" }
+
+volumes:
+  db-data:

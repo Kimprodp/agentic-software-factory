@@ -1,0 +1,22 @@
+<svg viewBox="-16.0 -16.0 932.0 182.0" width="932" height="182" xmlns="http://www.w3.org/2000/svg" font-family="Pretendard, 'Apple SD Gothic Neo', 'Malgun Gothic', 'Noto Sans KR', sans-serif"><rect x="-16.0" y="-16.0" width="932.0" height="182.0" rx="12" fill="#ffffff"/><defs><marker id="a4" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#7a808a"/></marker><marker id="a4b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#1f4fd1"/></marker></defs>
+      <rect x="10" y="20" width="180" height="46" rx="8" fill="#f2f4f7" stroke="#c9ced6"/>
+      <text x="100" y="40" text-anchor="middle" font-size="12.5" font-weight="800" fill="#1a1d21">사람 판정</text>
+      <text x="100" y="57" text-anchor="middle" font-size="10.5" fill="#4a5059">Auto 1 단계의 실제 판정</text>
+      <rect x="10" y="84" width="180" height="46" rx="8" fill="#e8eefc" stroke="#1f4fd1"/>
+      <text x="100" y="104" text-anchor="middle" font-size="12.5" font-weight="800" fill="#1f4fd1">에이전트 판정</text>
+      <text x="100" y="121" text-anchor="middle" font-size="10.5" fill="#1f4fd1">같은 자리에서 병행 기록</text>
+      <path d="M190,43 L240,43 L240,68 L262,68" stroke="#7a808a" stroke-width="1.6" marker-end="url(#a4)" fill="none"/>
+      <path d="M190,107 L240,107 L240,82 L262,82" stroke="#7a808a" stroke-width="1.6" marker-end="url(#a4)" fill="none"/>
+      <rect x="264" y="52" width="170" height="46" rx="8" fill="#fff" stroke="#c9ced6"/>
+      <text x="349" y="72" text-anchor="middle" font-size="12.5" font-weight="800" fill="#1a1d21">판정 기록</text>
+      <text x="349" y="89" text-anchor="middle" font-size="10.5" fill="#4a5059">단계별 일치율 집계</text>
+      <line x1="434" y1="75" x2="470" y2="75" stroke="#7a808a" stroke-width="1.6" marker-end="url(#a4)" fill="none"/>
+      <path d="M560,30 L650,75 L560,120 L470,75 z" fill="#fff" stroke="#1a1d21"/>
+      <text x="560" y="71" text-anchor="middle" font-size="11.5" font-weight="800" fill="#1a1d21">최근 10회 중</text>
+      <text x="560" y="88" text-anchor="middle" font-size="11.5" font-weight="800" fill="#1a1d21">9회 일치</text>
+      <line x1="650" y1="75" x2="690" y2="75" stroke="#7a808a" stroke-width="1.6" marker-end="url(#a4)" fill="none"/>
+      <rect x="692" y="52" width="198" height="46" rx="8" fill="#e8eefc" stroke="#1f4fd1"/>
+      <text x="791" y="72" text-anchor="middle" font-size="12.5" font-weight="800" fill="#1f4fd1">Auto 2 자동 판정 승격</text>
+      <text x="791" y="89" text-anchor="middle" font-size="10.5" fill="#1f4fd1">사람은 게이트와 예외만 확인</text>
+      <text x="560" y="145" text-anchor="middle" font-size="10.5" fill="#7a808a">미달 시 Auto 1 유지 · 저장소 보호 기능이 없으면 자율 상한 자동 하향</text>
+    </svg>

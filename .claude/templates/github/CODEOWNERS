@@ -1,0 +1,13 @@
+# CODEOWNERS — 아래 경로를 바꾸는 PR 은 지정한 사람이 승인해야 merge 된다
+#
+# 워크플로 파일은 러너가 실행할 명령과 받을 비밀값을 정하고, .claude/ 와 CLAUDE.md, AGENTS.md, .mcp.json 은 에이전트가 따르는 지침과
+# 도구를 정한다. 이 파일들을 바꿀 수 있으면 비밀값을 꺼내거나 에이전트의 행동을 바꿀 수 있으므로 사람의 승인 없이 바뀌지 않게 한다.
+# 브랜치 보호(main)에서 Require review from Code Owners 를 켜야 효력이 있다.
+# /deploy-setup 이 .github/CODEOWNERS 에 두고 @OWNER 를 .factory/config.yaml 의 code_owners 로 바꾼다(GitHub 사용자 @아이디 나 팀 @조직/팀).
+
+/.github/       @OWNER
+/.claude/       @OWNER
+/CLAUDE.md      @OWNER
+/AGENTS.md      @OWNER
+/.mcp.json      @OWNER
+/deploy/        @OWNER

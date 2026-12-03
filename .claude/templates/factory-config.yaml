@@ -1,0 +1,99 @@
+# 팩토리 설정 — .factory/config.yaml
+# P2-24 팩토리 설정에서 생성하며, 이후에는 /factory-config 로 수정한다. 문서가 아니라 커맨드가 참조하는 설정값이다.
+# 설정값의 근거는 docs/engineering/operations.md 와 docs/decisions/ 에 기록된다.
+
+level:                      # 개발(P3)의 자율 수준. A0: 사람과 공동 수행, A1: 에이전트가 작성하고 사람이 단계마다 확인, A2: 검수 에이전트가 판정
+                            # 기획과 설계의 수준에는 이 값을 적용하지 않으며, /plan-start, /design-start 가 시작 시 선택한다(기본 A1)
+  default: A0               # 첫 마일스톤은 사람과 공동으로 수행한다. 마일스톤마다 P3-1 에서 변경한다
+  ask_each_milestone: true  # true: /milestone-start 가 마일스톤마다 확인한다. false: default 값으로 즉시 시작
+  by_step: {}               # 단계별로 다른 수준을 적용할 때 기재. 예: { P3-7: A2, P3-9: A1 } (작업은 자동, merge 는 사람)
+
+github:                     # 저장소 플랫폼
+  plan: ""                  # 저장소 요금제. free: 개인 계정 Free 의 비공개 저장소(main 브랜치 보호 사용 불가). paid: Pro, Team 이상이거나 공개 저장소
+                            # P2-3 에서 결정하며, /deploy-setup 과 주간 보안 점검이 실제 값을 확인한다. 비어 있으면 상한을 적용하지 않고 /deploy-setup 이 확인해 기재한다
+                            # free 이면 자율 수준 상한을 적용한다: P3 개발 A1(merge 는 사람), 운영 수정(ops.fix_level) A0(러너는 분석만). 변경은 /factory-config
+  assignee: ""              # PR 의 담당자(GitHub 아이디). 비우면 code_owners 의 첫 사용자. pr-meta.js 가 모든 PR 에 지정한다
+  areas: {}                 # 영역 라벨의 경로 규칙(정규식). 예: { FE: ["^web/"], BE: ["^api/"] }. 비우면 기본 규칙(웹 파일과 web, frontend 폴더는 FE, src 와 서버 언어 파일은 BE)
+
+repo:                       # 저장소 구성. /kickoff 에서 결정한다(repo-layout.js)
+  layout: single            # single: 단일 저장소 구성(제품 저장소 하나에 코드, 팩토리, 문서). split: 분리 저장소 구성(코드는 제품 저장소, 팩토리와 문서는 작업 저장소)
+  work_repo: ""             # split 일 때 작업 저장소(owner/name, 비공개). 제품 저장소와 소유자가 같아야 재사용 워크플로를 호출할 수 있다. 기본 이름 제안: <제품>-ops
+  work_ci: true             # split 일 때 작업 저장소를 CI 와 연결하는지. 두 저장소의 소유자가 다르면 false: 워크플로를 .github/workflows/ 에 직접 두고(workflow-split 미사용),
+                            # 팩토리 도구를 쓰는 검사(보안 검사, 정적 분석, 리뷰 전 검사, 카탈로그, 계약)는 노트북의 작업 마감과 슬라이스 마감에서 실행한다
+  base: main                # 제품 저장소의 기본 브랜치. repo-layout.js sync 가 merge 여부를 이 브랜치로 판단한다
+  product_paths: []         # split 일 때 작업 저장소 경로(docs/ 등) 안에 있지만 제품 저장소에 둘 파일과 폴더. 예: [docs/product/prd.md, docs/product/features/]
+                            # 바꾼 뒤 node .claude/scripts/factory/repo-layout.js excludes 로 두 저장소의 경로 구분을 다시 쓴다
+
+run:                        # /factory-run 실행기
+  max_commands: 30          # 한 번의 실행에서 연속 호출하는 커맨드 수의 상한
+  parallel: 1               # 동시에 실행하는 슬라이스 수의 상한. 1 이면 병렬 실행 해제. /factory-run parallel 로 활성화할 때만 적용
+  allow: []                 # 무인 세션에서 허용하는 프로젝트 명령. 예: ["Bash(./gradlew:*)", "Bash(pytest:*)"]
+  deny: []                  # 기본 금지 목록에 추가할 명령
+  after_command: []         # 커맨드마다 종료 후 실행할 명령(bash). 예: ["./gradlew --stop"]
+  command_timeout_minutes: 120  # 커맨드 하나의 시간 상한
+  env_allow: []             # 무인 세션에 추가로 전달할 환경 변수 이름(정규식). 기본으로는 셸, 언어 도구, git 과 gh, 프록시, Claude 인증만 전달한다. 예: ["SPRING_PROFILES_ACTIVE"]
+  sandbox: false            # true 이면 무인 세션의 셸 명령을 Claude Code 샌드박스 안에서 실행한다(Linux, macOS, WSL2. Windows 미지원)
+  network:                  # sandbox: true 일 때 명령이 접속할 수 있는 주소. GitHub, 주요 패키지 저장소, localhost 는 항상 허용
+    allowed: []
+
+notify:                     # 알림. desktop, webhook_env, idle_minutes 는 노트북의 무인 실행(/factory-run), 나머지는 운영 러너의 메신저 알림(messenger.js)에 적용
+  desktop: true             # 이 컴퓨터의 데스크톱 알림
+  webhook_env: ""           # 웹훅 주소를 저장한 환경 변수 이름(예: FACTORY_WEBHOOK_URL). 주소는 비밀값이므로 이 파일에 기재하지 않는다
+  idle_minutes: 30          # 커맨드 하나의 실행 시간이 이 값(분)을 초과하면 한 번 알림. 0 이면 해제
+  messenger: ""             # 운영 알림 메신저. discord 또는 slack. 비어 있으면 FACTORY_WEBHOOK_URL 웹훅 하나로 발송한다
+  product: ""               # 알림 제목의 [제품명]. 비어 있으면 저장소 이름
+  channels:                 # 채널별 비밀값 이름. Discord 이면 해당 채널의 웹훅 주소(이슈, 배포는 포럼 채널), Slack 이면 채널 ID
+    issues: FACTORY_CH_ISSUES        # 이슈. 이슈마다 스레드 하나(장애 포함)
+    deploys: FACTORY_CH_DEPLOYS      # 배포. 버전마다 스레드 하나
+    urgent: FACTORY_CH_URGENT        # 긴급. 짧은 알림과 스레드 글 링크
+    daily: FACTORY_CH_DAILY          # 일일-리포트
+    capacity: FACTORY_CH_CAPACITY    # 인프라-용량-점검
+    improve: FACTORY_CH_IMPROVE      # 팩토리-개선
+    drill: FACTORY_CH_DRILL          # 백업-복구-훈련
+  slack_token_env: FACTORY_SLACK_TOKEN  # Slack 봇 토큰의 비밀값 이름(chat:write, chat:write.customize)
+  owners:                   # 담당자. 요청과 긴급 알림에서 멘션한다. Discord 사용자 ID 나 Slack 멤버 ID
+    incident: []            # 장애 대응, 인프라 개선
+    triage: []              # 심각도 확정, 중복 확인
+    fix: []                 # 수정 승인, 사람 판단 필요
+    release: []             # 출시 판정, 배포 실패, 롤백, 개선안 판정
+    reply: []               # 신고자 답변 초안 발송
+  discord_tags: {}          # Discord 포럼 태그 이름과 ID. 예: { 장애: "1234", SEV1: "5678", 핫픽스: "9012" }. 비어 있으면 태그 미적용
+
+ops:                        # 운영 러너(.github/workflows/issue-handle.yml)
+  fix_level:                # 운영 수정 작업의 자율 수준. A0: 러너는 분석만, 수정은 노트북. A1: 수정 전에 사람 승인. A2: 즉시 수정하고 merge(SEV3, SEV4 만. SEV1, SEV2 는 A1 이 상한). A3, A4 는 A2 로 간주. 그 밖의 값은 오류
+    SEV1: A1
+    SEV2: A1
+    SEV3: A1
+    SEV4: A1
+  allow: []                 # 러너의 분석과 확인 세션에서 추가로 허용하는 명령(스테이징 요청, 모니터링 조회). 예: ["Bash(curl https://staging.example.com/*)"]
+  network:                  # 에이전트가 실행하는 명령의 외부 네트워크 접속. GitHub 는 항상 허용
+    restrict: true          # false 이면 제한하지 않는다
+    allowed: []             # 추가로 허용하는 주소. 패키지 저장소, 스테이징, 모니터링 API. 예: [registry.npmjs.org, repo.maven.apache.org, staging.example.com]
+  timezone: "+09:00"        # 사람이 /watch 14:00 처럼 시각을 입력할 때 적용하는 시간대
+  dependency_automerge: off # Dependabot 업데이트 PR 의 자동 merge. off / patch(수정 버전만) / minor(부 버전까지). 주 버전은 항상 사람이 처리. 필수 검사 통과가 조건(dependabot-automerge.yml)
+
+security:                   # 보안 점검의 알림 기준
+  drift_remind_days: 90     # 서버 설정 점검을 노트북에서 수행할 때(INFRA_DRIFT 해제, infra/ansible 존재) 마지막 점검이 이 일수를 초과하면 주간 보안 점검이 알린다
+  review_suggest_ratio: 0.2 # 개선 진단: 팩토리 밖에서 작성된 PR 비율이 이 값 이상이면(merge 된 PR 이 review_suggest_min_prs 이상일 때) AI 보안 리뷰 활성화를 제안
+  review_suggest_min_prs: 5
+  review_suggest_security_defects: 1  # 개선 진단: 출시 후 발견한 보안 결함 중 팩토리 밖 PR 에서 유입된 결함이 이 수 이상이면 AI 보안 리뷰 활성화를 제안
+
+stack:                      # 기술 스택(P2-11 기술 스택 선정)
+  packs: []                 # 리뷰 에이전트가 로드하는 스택 팩 ID. 팩토리 묶음(.claude/skills/stack-packs/)과 프로젝트 묶음(.factory/stack-packs/). 예: [java-spring, react-typescript]
+
+review:                     # 리뷰 전 검사(review-checks.js)
+  private_packages: []      # 사내 저장소에만 존재하는 패키지 이름 패턴(정규식). 레지스트리 실재 확인에서 제외한다. 예: ["^@acme/", "^com\.acme:"]
+
+exceptions_extra: []        # 자율 수준과 관계없이 중단할 지점을 추가할 때 기재. 예: ["결제 모듈 변경"]
+
+code_owners: []             # 워크플로, 에이전트 지침, 배포 스크립트를 변경하는 PR 의 승인자인 GitHub 사용자(@아이디)나 팀(@조직/팀). /deploy-setup 이 .github/CODEOWNERS 에 기재한다
+
+factory_feedback_repo: Kimprodp/sw-factory   # 팩토리 결함 보고를 전송할 저장소(owner/repo). 결함은 항상 .factory/factory-proposals.md 에 수집되며, 노트북의 /factory-improve report 가 사람의 확인 후 이 저장소에 이슈로 등록한다
+
+limits:                     # 반복 상한(1~5). 초과하면 중단하고 사람이 결정한다. 계수 방법은 /factory-config 에 정의된다
+  fix_loop: 3               # 작업 검사 실패의 수정 횟수
+  review_loop: 2            # 작업 리뷰 차단 지적의 수정 횟수
+  doc_review: 2             # 문서 검토 차단 지적의 반영 횟수
+  slice_integration: 2      # 슬라이스 통합 실패의 수정 횟수
+  milestone_retry: 1        # 마일스톤 미통과에 따른 슬라이스 추가 횟수
+  ops_reanalyze: 1          # 운영 수정에서 재현 시험을 사용하지 못해 원인 분석을 다시 수행하는 횟수(0~3)

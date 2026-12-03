@@ -1,0 +1,80 @@
+# staging-test.yml — 스테이징 대상 시험. 인수 테스트, 시나리오 E2E, 부하, 스모크를 스테이징 주소로 돌리고 결과를 아티팩트로 남긴다. AI 가 끼지 않는다
+#
+# 실행하는 때: 마일스톤 마감의 스테이징 검증(P3-12), 릴리스 검증(P4-3). 팩토리 세션이 staging-run.js 로 실행하고 결과 아티팩트를 받아 판정한다.
+#   node .claude/scripts/factory/staging-run.js run --commit <커밋> --suite <acceptance|e2e|load|smoke|probe> [--ref <M2|v1.0.3>]
+# AI 세션은 스테이징에 직접 요청하지 않는다. 스테이징이 사내망에 있어도 GitHub 제공 러너의 AI 세션이 시험할 수 있고,
+# 스테이징 시험 계정 같은 값을 AI 세션에 주지 않는다.
+# 러너: 저장소 변수 STAGING_TEST_RUNNER 의 라벨(스테이징에 닿는 시험 전용 러너). 없으면 GitHub 제공 러너(스테이징이 인터넷에서 닿을 때).
+# 시험 러너는 의존성을 설치하고 시험 코드를 실행하므로 운영 배포 러너(DEPLOY_RUNNER)와 같은 러너를 쓰지 않는다.
+# 시험 명령은 deploy/staging-test.env, 스테이징 주소와 시험 계정은 GitHub 의 staging-test 환경에 둔다. 운영 접속 정보는 두지 않는다.
+# /deploy-setup staging 이 이 파일을 .github/workflows/ 에 둔다.
+
+name: staging-test
+run-name: staging-test ${{ inputs.suite }} ${{ inputs.request_id }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: 스테이징에 올라가 있어야 하는 커밋(40자). 시험 전과 후에 스테이징 헬스 체크의 commit 과 대조한다
+        required: true
+      suite:
+        description: 시험 묶음
+        type: choice
+        options: [acceptance, e2e, load, smoke, probe]
+        default: acceptance
+      request_id:
+        description: 요청 번호(staging-run.js 가 정한다). 실행과 결과 아티팩트를 찾는 데 쓴다
+        required: true
+      ref:
+        description: 검증 대상(마일스톤 ID 나 버전. 예 M2, v1.0.3)
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: 스테이징 시험
+    runs-on: ${{ vars.STAGING_TEST_RUNNER || 'ubuntu-latest' }}
+    environment: staging-test
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.commit }}
+          fetch-depth: 0
+      # 시험 코드는 입력한 커밋의 것을 쓰므로, staging-test 비밀값에 닿는 코드를 이미지를 만드는 브랜치의 커밋으로 한정한다
+      - name: 커밋 확인
+        env:
+          COMMIT: ${{ inputs.commit }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          case "$COMMIT" in *[!0-9a-f]*|'') echo "커밋 번호가 아니다: $COMMIT"; exit 1 ;; esac
+          if ! git branch -r --contains "$COMMIT" | grep -qE "^[[:space:]]*origin/(${DEFAULT_BRANCH}|release/v|hotfix/v|patch/v)"; then
+            echo "기본 브랜치, release/v, hotfix/v, patch/v 브랜치에 포함되지 않은 커밋이다: $COMMIT"; exit 1
+          fi
+      # 프로젝트의 시험 준비(언어 설치, 의존 라이브러리 캐시, 브라우저, 부하 도구)를 ci.yml 과 같게 여기에 둔다
+      - name: 시험
+        env:
+          COMMIT: ${{ inputs.commit }}
+          SUITE: ${{ inputs.suite }}
+          REQUEST_ID: ${{ inputs.request_id }}
+          REF: ${{ inputs.ref }}
+          TARGET_URL: ${{ vars.STAGING_URL }}
+          STAGING_HEALTH_URL: ${{ vars.STAGING_HEALTH_URL }}
+          # 스테이징 시험 계정이나 읽기 전용 토큰을 여기에 더한다(staging-test 환경의 비밀값). 운영 접속 정보는 넣지 않는다
+        run: |
+          case "$COMMIT" in *[!0-9a-f]*|'') echo "커밋 번호가 아니다: $COMMIT"; exit 1 ;; esac
+          case "$REQUEST_ID" in *[!0-9A-Za-z._-]*|'') echo "요청 번호 형식이 아니다"; exit 1 ;; esac
+          bash deploy/staging-test.sh "$SUITE" "$(git rev-parse HEAD)"
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: staging-test-${{ inputs.request_id }}
+          path: .factory/ops-out/staging-test/
+          if-no-files-found: warn
+          retention-days: 30

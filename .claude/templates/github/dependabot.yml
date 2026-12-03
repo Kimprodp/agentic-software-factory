@@ -1,0 +1,43 @@
+# dependabot.yml — 주간 라이브러리 점검. GitHub 의 Dependabot 이 의존 라이브러리 업데이트 PR 을 만든다
+#
+# 업데이트 PR 에도 CI 가 돌아 테스트까지 확인한다. 취약점 수정은 저장소 설정의 Dependabot security updates 를 켜면
+# 주기와 관계없이 바로 PR 이 온다. 워킹 스켈레톤부터 켜 둔다(출시 전에도 도는 유일한 정기 작업).
+# /deploy-setup 이 .github/dependabot.yml 에 두고, 이 프로젝트가 쓰는 패키지 관리자로 아래 목록을 고친다.
+# 쓸 수 있는 값: npm, pip, gradle, maven, gomod, cargo, bundler, composer, nuget, docker, github-actions 등
+#
+# cooldown: 새 버전이 나오고 7일이 지나야 업데이트 PR 을 만든다. 공개 직후의 악성 버전(2025 Shai-Hulud 같은 npm 웜)이
+# 며칠 안에 내려지는 경우가 많아, 그 사이에 들어오지 않게 한다. 취약점 수정(security updates)에는 걸리지 않는다.
+# 그룹 이름에 모든 패키지를 묶는 와일드카드(patterns: ["*"])를 쓰면 대기가 무력화된다는 보고가 있어 갱신 종류로만 묶는다
+
+version: 2
+updates:
+  - package-ecosystem: "npm"          # 이 프로젝트의 패키지 관리자로 바꾼다
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "09:00"
+      timezone: "Asia/Seoul"
+    open-pull-requests-limit: 5
+    labels: ["⬆️ 의존성"]
+    cooldown:
+      default-days: 7
+    groups:
+      minor-and-patch:                 # 작은 버전 업데이트는 PR 하나로 묶는다
+        update-types: ["minor", "patch"]
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "09:00"
+      timezone: "Asia/Seoul"
+    cooldown:
+      default-days: 7
+  # Dockerfile 의 베이스 이미지를 다이제스트로 고정했으면 docker 도 넣는다. 새 다이제스트를 PR 로 받는다
+  # - package-ecosystem: "docker"
+  #   directory: "/"
+  #   schedule:
+  #     interval: "weekly"
+  #   cooldown:
+  #     default-days: 7

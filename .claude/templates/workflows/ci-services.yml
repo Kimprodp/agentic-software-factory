@@ -1,0 +1,358 @@
+# ci-services.yml — 서비스가 여럿인 모노레포의 CI. 서비스 목록(docs/engineering/services.yaml)이 있을 때 쓴다
+#
+#   detect     바뀐 서비스와 그 서비스에 의존하는 서비스를 판정한다(.claude/scripts/factory/services.js)
+#   contracts  계약 파일(OpenAPI, proto)이 바뀌었으면 변경 전과 비교해 하위 호환을 깨는 변경을 막는다. 같은 PR 에 그 계약을 적은 ADR 이 있으면 허용한다
+#   catalog    모듈 카탈로그(docs/engineering/module-catalog.yaml)가 있으면 카탈로그 규칙과, 카탈로그에서 생성한 경계 규칙 파일이 카탈로그와 같은지 검사한다
+#   review-checks 리뷰 전 검사(review-checks.js). 시험 약화(삭제, 건너뛰기)와 레지스트리에 없는 새 의존성에서 실패하고, 중복 코드는 보고한다. 필수 검사로 지정한다
+#   test       판정된 서비스만 서비스별로 빌드하고 시험한다
+#   release-pr 릴리스 PR(브랜치 release/)이면 문서(CHANGELOG.md, docs/) 밖의 파일을 바꾸지 않았는지 검사한다
+#   security   비밀값, 의존성 취약점, 워크플로를 검사한다. 하나라도 걸리면 실패한다. 브랜치 보호의 필수 검사로 지정한다
+#   sast       정적 분석(Semgrep). 이번 변경이 새로 들여온 지적을 찾는다. 저장소 변수 SAST_BLOCK 이 true 면 ERROR 등급에서 실패한다. 필수 검사로 지정한다
+#   images     main, hotfix/, patch/ 에 push 되면 판정된 서비스의 이미지를 커밋 태그로 만들고, 검사(Grype)와 구성 목록(Syft)을 거쳐 올린다
+#              (.claude/scripts/factory/image-publish.sh). main 이면 이 실행이 성공한 뒤 deploy-dev.yml 이 바뀐 서비스를 개발 환경에 배포한다.
+#              스테이징과 운영은 이 이미지를 꺼내 쓴다
+#   attest     올린 이미지마다 GitHub 빌드 출처 증명을 붙인다(저장소 변수 IMAGE_SIGNING 이 cosign 이면 images 에서 이미 서명해 건너뛴다)
+# 서비스가 하나면 이 파일 대신 일반 CI 를 쓴다. /kickoff 이나 /deploy-setup 이 이 파일을 바탕으로 .github/workflows/ci.yml 을 만든다.
+# 서비스별 빌드, 시험, 이미지 생성 명령은 이 프로젝트에 맞게 채운다(아래 「채운다」 표시).
+
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main, "hotfix/**", "patch/**"]
+  # 운영 러너가 GitHub 기본 토큰으로 hotfix/, patch/ 를 push 하면 push 사건이 워크플로를 시작하지 않는다. 그때 출시 준비가 이 브랜치로 직접 실행한다.
+  # 운영 러너는 GitHub App 토큰으로 push 하므로 보통은 push 사건으로 시작한다. 직접 실행은 앱 토큰이 빠진 경우를 위해 남겨 둔다
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  detect:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.svc.outputs.matrix }}
+      any: ${{ steps.svc.outputs.any }}
+      base: ${{ steps.svc.outputs.base }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+      - id: svc
+        env:
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          base="${PR_BASE:-$BEFORE}"
+          # 새 브랜치의 첫 푸시처럼 이전 커밋이 없으면 직전 커밋과 비교한다
+          if [ -z "$base" ] || ! git cat-file -e "$base" 2> /dev/null; then base="$(git rev-parse HEAD~1)"; fi
+          matrix="$(node .claude/scripts/factory/services.js changed --base "$base" --format matrix)"
+          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+          echo "base=$base" >> "$GITHUB_OUTPUT"
+          if [ "$matrix" = '{"include":[]}' ]; then echo "any=false" >> "$GITHUB_OUTPUT"; else echo "any=true" >> "$GITHUB_OUTPUT"; fi
+          echo "대상 서비스: $matrix"
+          node .claude/scripts/factory/services.js check
+
+  contracts:
+    needs: detect
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+      - name: 계약 하위 호환 검사
+        env:
+          BASE: ${{ needs.detect.outputs.base }}
+        run: |
+          failed=0
+          while IFS=$'\t' read -r service file consumers; do
+            [ -n "$service" ] || continue
+            if ! git cat-file -e "$BASE:$file" 2> /dev/null; then echo "$service: 새 계약 파일($file). 비교 대상 없음"; continue; fi
+            git show "$BASE:$file" > "/tmp/base-$(basename "$file")"
+            echo "$service: $file 비교(사용하는 서비스: ${consumers:-없음})"
+            case "$file" in
+              *.proto)
+                docker run --rm -v "$PWD:/w" -w /w bufbuild/buf:1.47.2 breaking "$file" --against ".git#ref=$BASE,subdir=$(dirname "$file")" || failed=1 ;;
+              *.yaml|*.yml|*.json)
+                echo "$service: $file 은 아래 OpenAPI, AsyncAPI 검사에서 본다" ;;
+              *) echo "$service: $file 은 지원하지 않는 계약 형식이다. 사람이 확인한다" ;;
+            esac
+          done < <(node .claude/scripts/factory/services.js contracts --base "$BASE")
+          # OpenAPI 는 oasdiff(버전과 체크섬 고정)로 비교한다. 의도한 깨는 변경은 같은 PR 에 그 계약 파일 이름을 적은 ADR(docs/decisions/)을 넣는다.
+          # AsyncAPI 는 사람이 확인하도록 보고한다
+          node .claude/scripts/factory/security-tools.js install "$RUNNER_TEMP/security-tools" oasdiff
+          node .claude/scripts/factory/review-checks.js contracts --base "$BASE" --head HEAD --oasdiff "$RUNNER_TEMP/security-tools/oasdiff" || failed=1
+          if [ "$failed" = 1 ]; then
+            echo "계약을 깨는 변경이 있다. 필드 추가로 바꾸고(확장), 사용하는 서비스가 옮겨 간 뒤 다음 릴리스에서 삭제한다(축소)"
+            exit 1
+          fi
+
+  catalog:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+      - name: 모듈 카탈로그 검사
+        run: |
+          [ -f docs/engineering/module-catalog.yaml ] || { echo "모듈 카탈로그 없음. 건너뜀"; exit 0; }
+          (cd .claude && npm ci --silent)
+          node .claude/scripts/factory/catalog.js check
+          # 카탈로그에서 생성한 경계 규칙 파일(ArchUnit 시험, dependency-cruiser 설정)이 지금 카탈로그와 같은지
+          node .claude/scripts/factory/catalog.js rules verify
+
+  test:
+    needs: detect
+    if: needs.detect.outputs.any == 'true'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.detect.outputs.matrix) }}
+    defaults:
+      run:
+        working-directory: ${{ matrix.path }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      # 채운다: 서비스의 언어 준비(setup-java, setup-python 등), 빌드, 린트, 시험. 서비스마다 다르면 matrix.service 로 나눈다
+      - name: 빌드와 시험
+        env:
+          MATRIX_SERVICE: ${{ matrix.service }}
+        run: |
+          echo "서비스 $MATRIX_SERVICE 의 빌드와 시험 명령을 채운다"
+          exit 1
+
+  review-checks:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+      - name: 리뷰 전 검사
+        env:
+          EVENT: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+        run: |
+          if [ "$EVENT" = "pull_request" ]; then
+            base="$PR_BASE"
+          elif [ "$EVENT" = "push" ] && [ -n "$PUSH_BEFORE" ] && ! printf '%s' "$PUSH_BEFORE" | grep -qE '^0+$'; then
+            base="$PUSH_BEFORE"
+          else
+            echo "비교할 기준 커밋이 없다(처음 push 한 브랜치나 직접 실행). 건너뛴다"
+            exit 0
+          fi
+          node .claude/scripts/factory/review-checks.js all --base "$base" --head "$GITHUB_SHA" --out review-checks.json
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: review-checks
+          path: review-checks.json
+          if-no-files-found: ignore
+
+  release-pr:
+    if: github.event_name == 'pull_request' && startsWith(github.head_ref, 'release/')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: 릴리스 PR 은 문서만 바꾼다
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          outside="$(git diff --name-only "$BASE"...HEAD | grep -v -e '^CHANGELOG\.md$' -e '^docs/' || true)"
+          if [ -n "$outside" ]; then
+            echo "릴리스 PR 이 문서 밖의 파일을 바꿨다. 운영에는 검증한 출시 빌드가 나가므로 이 변경은 출시되지 않는다:"
+            echo "$outside"
+            exit 1
+          fi
+
+  security:
+    # 보안 검사. 도구를 받지 못하거나, 검사할 대상이 없거나, 문제가 하나라도 나오면 실패한다(실패 기본)
+    #   gitleaks     이번 변경의 커밋에 비밀값(키, 토큰, 비밀번호)이 들어갔는지
+    #   osv-scanner  잠금 파일(package-lock.json, gradle.lockfile 등)의 의존성에 알려진 취약점이 있는지
+    #   actionlint   워크플로 문법
+    #   zizmor       워크플로의 보안 문제(입력값 직접 삽입, 과한 권한, 위험한 트리거 등)
+    # 도구는 security-tools.js 가 정한 버전과 체크섬으로 받는다. 도구 액션(uses:)은 쓰지 않는다
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+      - name: 보안 도구 설치(버전과 체크섬 고정)
+        run: node .claude/scripts/factory/security-tools.js install "$RUNNER_TEMP/security-tools"
+      - name: 비밀값 검사(gitleaks)
+        env:
+          EVENT: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+        run: |
+          # PR 이면 PR 의 커밋, push 면 이번에 들어온 커밋, 처음 push 한 브랜치나 직접 실행이면 전체 기록을 본다
+          # 비밀값이 아닌데 걸리면 .gitleaksignore 에 그 지문(fingerprint)을 이유와 함께 적는다
+          if [ "$EVENT" = "pull_request" ]; then
+            range="$PR_BASE..$PR_HEAD"
+          elif [ "$EVENT" = "push" ] && [ -n "$PUSH_BEFORE" ] && ! printf '%s' "$PUSH_BEFORE" | grep -qE '^0+$'; then
+            range="$PUSH_BEFORE..$GITHUB_SHA"
+          else
+            range=""
+          fi
+          if [ -n "$range" ]; then
+            "$RUNNER_TEMP/security-tools/gitleaks" git --no-banner --redact --log-opts="$range" .
+          else
+            "$RUNNER_TEMP/security-tools/gitleaks" git --no-banner --redact .
+          fi
+      - name: 의존성 취약점 검사(OSV-Scanner)
+        run: |
+          # 받아들이기로 한 취약점은 osv-scanner.toml 에 이유와 기한을 적어 제외한다([[IgnoredVulns]] id, reason, ignoreUntil)
+          set +e
+          "$RUNNER_TEMP/security-tools/osv-scanner" scan source --recursive --x-exclude .claude .
+          code=$?
+          set -e
+          if [ "$code" = 128 ]; then
+            echo "::error::의존성 잠금 파일이 없어 검사하지 못했다. npm 은 package-lock.json, Gradle 은 dependency locking(gradle.lockfile)을 커밋한다"
+            exit 1
+          fi
+          exit "$code"
+      - name: 워크플로 검사(actionlint, zizmor)
+        run: |
+          "$RUNNER_TEMP/security-tools/actionlint" -shellcheck=
+          # 의도한 예외는 그 줄에 「# zizmor: ignore[<검사>] 이유」를 단다
+          "$RUNNER_TEMP/security-tools/zizmor" --offline .github/workflows
+
+  sast:
+    # 정적 분석. ci.yml 의 sast 와 같다(설명은 그쪽). 도구가 돌지 못하면 늘 실패한다
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+      - name: 정적 분석(Semgrep)
+        env:
+          EVENT: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          SAST_BLOCK: ${{ vars.SAST_BLOCK }}
+          SAST_CONFIG: ${{ vars.SAST_CONFIG }}
+        run: |
+          image="$(node .claude/scripts/factory/security-tools.js semgrep-image)"
+          base=""
+          if [ "$EVENT" = "pull_request" ]; then
+            base="$PR_BASE"
+          elif [ "$EVENT" = "push" ] && [ -n "$PUSH_BEFORE" ] && ! printf '%s' "$PUSH_BEFORE" | grep -qE '^0+$'; then
+            base="$PUSH_BEFORE"
+          fi
+          args=(scan --metrics=off --sarif --output=semgrep.sarif)
+          for c in ${SAST_CONFIG:-p/default}; do args+=(--config "$c"); done
+          if [ -n "$base" ]; then args+=(--baseline-commit "$base"); fi
+          if [ "$SAST_BLOCK" = "true" ]; then args+=(--error --severity ERROR); fi
+          docker run --rm -v "$PWD:/src" -w /src \
+            -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0='*' \
+            "$image" semgrep "${args[@]}"
+          node .claude/scripts/factory/security-tools.js sarif-summary semgrep.sarif
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: sast
+          path: semgrep.sarif
+          if-no-files-found: ignore
+
+  images:
+    needs: [detect, contracts, catalog, test, security, sast, review-checks]
+    if: github.event_name != 'pull_request' && needs.detect.outputs.any == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      list: ${{ steps.list.outputs.list }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+      - name: 이미지 도구 설치(버전과 체크섬 고정)
+        run: node .claude/scripts/factory/security-tools.js install "$RUNNER_TEMP/security-tools" grype syft cosign
+      - name: 바뀐 서비스의 이미지 생성, 검사, 업로드
+        env:
+          BASE: ${{ needs.detect.outputs.base }}
+          GH_TOKEN: ${{ github.token }}
+          IMAGE_SIGNING: ${{ vars.IMAGE_SIGNING }}
+          COSIGN_PRIVATE_KEY: ${{ secrets.COSIGN_PRIVATE_KEY }}
+          COSIGN_PASSWORD: ${{ secrets.COSIGN_PASSWORD }}
+        run: |
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          for service in $(node .claude/scripts/factory/services.js changed --base "$BASE"); do
+            echo "이미지: $service"
+            # 채운다: 서비스 이미지 빌드. 태그는 커밋, 이미지 이름은 서비스 목록의 image. 올리기는 아래 image-publish.sh 가 한다
+            # 예: docker build --build-arg GIT_COMMIT="$GITHUB_SHA" -t "<image>:$GITHUB_SHA" services/$service
+            #     bash .claude/scripts/factory/image-publish.sh "<image>" "$GITHUB_SHA" "$RUNNER_TEMP/security-tools" image-out
+            echo "서비스 $service 의 이미지 생성 명령을 채운다"
+            exit 1
+          done
+      - name: 올린 이미지 목록
+        id: list
+        run: |
+          # images.txt 의 「이름 다이제스트」 를 attest job 의 matrix 로 넘긴다
+          node -e 'const fs=require("fs");const t=fs.existsSync("image-out/images.txt")?fs.readFileSync("image-out/images.txt","utf8"):"";const l=t.split("\n").filter(Boolean).map((x)=>{const [name,digest]=x.split(" ");return {name,digest};});console.log("list="+JSON.stringify(l));' >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: sbom
+          path: image-out/sbom-*.cdx.json
+          if-no-files-found: ignore
+
+  attest:
+    needs: images
+    if: vars.IMAGE_SIGNING != 'cosign' && needs.images.outputs.list != '[]' && needs.images.outputs.list != ''
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    strategy:
+      matrix:
+        image: ${{ fromJSON(needs.images.outputs.list) }}
+    steps:
+      # 요금제가 비공개 저장소의 출처 증명을 지원하지 않으면 실패한다. 그때는 IMAGE_SIGNING=cosign 으로 바꾼다
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ matrix.image.name }}
+          subject-digest: ${{ matrix.image.digest }}
+          push-to-registry: true

@@ -1,0 +1,22 @@
+name: 기능 요청
+description: 새 기능이나 바뀐 동작을 바랄 때
+labels: ["✨ 기능"]
+body:
+  - type: markdown
+    attributes:
+      value: 요청은 다음 릴리스 기획에서 함께 검토합니다.
+  - type: textarea
+    id: problem
+    attributes:
+      label: 어떤 일을 하려는데 무엇이 불편한가요
+      placeholder: 반납 예정일이 지난 비품을 한 번에 보고 싶은데, 목록을 하나씩 열어 봐야 한다
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: 바라는 동작
+  - type: textarea
+    id: now
+    attributes:
+      label: 지금은 어떻게 하고 있나요
