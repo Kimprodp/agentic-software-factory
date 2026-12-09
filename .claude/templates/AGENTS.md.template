@@ -37,7 +37,7 @@ docs/
 │  ├─ use-cases.md, concept-model.md, glossary.md
 │  ├─ requirements.md       요구사항, 기능 목록, 인수 기준
 │  ├─ roadmap.md            릴리스 계획
-│  ├─ opportunities.md      기회와 가정 (탐색형, 혼합형일 때)
+│  ├─ opportunities.md      해결안 탐색 기록 (탐색형, 혼합형일 때)
 │  ├─ poc.md                PoC 기록 (실현 가능성을 먼저 확인했을 때. 코드와 평가셋은 poc/)
 │  ├─ prototype.md          프로토타입 검증 기록 (화면이 있을 때. 시제품은 prototype/)
 │  ├─ policies.md, ia.md    정책, 메뉴와 주요 화면

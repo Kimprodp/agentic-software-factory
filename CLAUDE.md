@@ -36,7 +36,7 @@ node .claude/scripts/factory/check-model.js   # 모델 참조, 문서의 위치 
 node .claude/scripts/factory/flows.js --check # 흐름도와 모델 일치 확인
 ```
 
-`check-model.js` 는 `.claude/` 의 커맨드, 스킬, 에이전트, 템플릿과 `docs/`, `README.md`, `CLAUDE.md` 에 표기한 위치 코드와 단계 이름을 모델과 대조한다. 문서에 단계를 표기할 때는 코드와 이름을 함께 정확히 기재한다(예: P1-10 가치 판정).
+`check-model.js` 는 `.claude/` 의 커맨드, 스킬, 에이전트, 템플릿과 `docs/`, `README.md`, `CLAUDE.md` 에 표기한 위치 코드와 단계 이름을 모델과 대조한다. 문서에 단계를 표기할 때는 코드와 이름을 함께 정확히 기재한다(예: P1-10 진행 판정).
 
 ## 브랜치, 커밋, PR
 

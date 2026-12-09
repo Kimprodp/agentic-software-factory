@@ -19,7 +19,7 @@ const PLAN = `# Plan Progress
 - [ ] P1-4 현황 조사
 
 ## 사람의 결정
-- P1-6 가치 판정:
+- P1-10 진행 판정:
 - P1-7 기획 방식 판정: <계획형 / 탐색형>
 - P1-16 사업화 정의: 사업화 가정만
 
@@ -33,7 +33,7 @@ test("session-context: progress 파일에서 현재 단계, 채운 결정, 진�
   assert.match(s, /Plan Progress/);
   assert.match(s, /2\/4 단계 완료, 현재 단계: P1-3 문제 정의/);
   assert.match(s, /사업화 가정만/);
-  assert.doesNotMatch(s, /P1-6 가치 판정/, "비어 있는 결정은 제외");
+  assert.doesNotMatch(s, /P1-10 진행 판정/, "비어 있는 결정은 제외");
   assert.doesNotMatch(s, /P1-7/, "템플릿 자리표시만 있는 결정은 제외");
   assert.match(s, /범위에서 제외/);
   const done = PLAN.replace(/- \[ \]/g, "- [x]").replace(/## 진행 중 합의[\s\S]*$/, "");
