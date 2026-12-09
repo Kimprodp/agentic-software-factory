@@ -1,7 +1,7 @@
 # Agentic Software Factory
 
 <p>
-  <img alt="Version" src="https://img.shields.io/badge/version-v2.12.1-1f4fd1">
+  <img alt="Version" src="https://img.shields.io/badge/version-v3.0.0-1f4fd1">
   <img alt="License" src="https://img.shields.io/badge/license-All%20rights%20reserved-555">
   <img alt="Requires" src="https://img.shields.io/badge/requires-Claude%20Code-d97757">
   <img alt="Node" src="https://img.shields.io/badge/node-%E2%89%A518-339933?logo=node.js&logoColor=white">
@@ -11,7 +11,7 @@
 Agentic Software Factory는 소프트웨어 개발 생애주기(SDLC) 전체를 하나의 프로세스 모델로 정의하고, 단계마다 역할별 AI 에이전트와 사람의 결정 지점을 배치하는 에이전틱 소프트웨어 팩토리입니다. 검증된 단계부터 AI의 자율 범위를 넓혀, 한 사람이 기획부터 운영까지 팀 단위의 제품 사이클을 운영하는 것을 목표로 합니다.
 
 <p align="center">
-  <img src="docs/images/process-autonomy.svg" alt="6개 프로세스 98단계와 프로세스별 자율 수준" width="100%">
+  <img src="docs/images/process-autonomy.svg" alt="6개 프로세스 99단계와 프로세스별 자율 수준" width="100%">
 </p>
 
 ## Why Agentic Software Factory?
@@ -29,7 +29,7 @@ AI 코딩 도구는 코드 작성을 가속하지만, 제품의 출시와 운영
 
 ### Process Model
 
-기획(Plan), 설계(Design), 개발(Build), 배포(Release), 운영(Operate), 개선(Improve)의 6개 프로세스를 98개 단계로 나누고, 단계마다 전이 조건, 판정 주체, 산출물을 하나의 모델 파일(`.claude/factory/model.yaml`)에 정의합니다. 실행기, 문서 검사, 흐름도는 모두 이 모델을 단일 기준(Single Source of Truth)으로 사용합니다.
+기획(Plan), 설계(Design), 개발(Build), 배포(Release), 운영(Operate), 개선(Improve)의 6개 프로세스를 99개 단계로 나누고, 단계마다 전이 조건, 판정 주체, 산출물을 하나의 모델 파일(`.claude/factory/model.yaml`)에 정의합니다. 실행기, 문서 검사, 흐름도는 모두 이 모델을 단일 기준(Single Source of Truth)으로 사용합니다.
 
 ### Autonomy Levels
 

@@ -80,11 +80,11 @@ argument-hint: [다음 릴리스의 기획 문서 경로 — 생략하면 /plan-
 
 ## Phase 1: 다음 릴리스 기획
 
-`.claude/commands/plan-start.md` 를 Read 로 로드하고 `/release-start` 내부 호출로 수행한다. 인자로 기획 문서 경로를 받았으면 전달한다. `/plan-start` 가 다음 릴리스 모드로 변경 부분만 기획하고 P1-30 기획 확정까지 마친 뒤 반환한다.
+`.claude/commands/plan-start.md` 를 Read 로 로드하고 `/release-start` 내부 호출로 수행한다. 인자로 기획 문서 경로를 받았으면 전달한다. `/plan-start` 가 다음 릴리스 모드로 변경 부분만 기획하고 P1-31 기획 확정까지 마친 뒤 반환한다.
 
 `docs/product/roadmap.md` 표 3 에서 다음 릴리스의 상태가 「확정」이면(단독 `/plan-start` 로 기획을 마친 경우) 다시 기획하지 않고 Phase 2 로 진행한다.
 
-P1-10 가치 판정 결과가 보류나 중단이면 이유를 보고하고 종료한다.
+P1-10 진행 판정 결과가 보류나 중단이면 이유를 보고하고 종료한다.
 
 ---
 

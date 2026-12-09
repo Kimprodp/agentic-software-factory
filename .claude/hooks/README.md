@@ -1,6 +1,6 @@
 # .claude/hooks/ — Claude Code Hooks
 
-이 폴더는 Claude Code 의 **Hook 이벤트** 에 등록되는 스크립트들을 담는다.
+이 폴더는 Claude Code 의 **Hook 이벤트** 에 등록되는 스크립트를 포함한다.
 Hook 이란 Claude Code 내부의 특정 이벤트(사용자 프롬프트 제출, 도구 실행 후, 응답 종료 등) 시점에 **자동으로 실행되는 셸 명령** 이다.
 
 등록은 프로젝트 루트의 `.claude/settings.json` 에서 한다.
@@ -28,11 +28,11 @@ Hook 이란 Claude Code 내부의 특정 이벤트(사용자 프롬프트 제출
 |---|---|---|---|
 | `session-context.js` | `SessionStart` | `.draft/` 의 progress 파일에서 현재 단계, 사람의 결정, 진행 중 합의를 요약해 세션 맥락에 주입한다. 새 세션이나 대화 압축 뒤에도 진행 중인 커맨드를 이어서 진행하게 한다. 지난 릴리스의 보관 폴더는 읽지 않고, 진행 중인 작업이 없으면 아무것도 주입하지 않는다 | 등록됨 |
 | `auto-skill.js` | `UserPromptSubmit` | `skill-rules.json` 키워드 매칭 + 스킬 frontmatter 자동 스캔으로 힌트 주입. 보안·cleanup 주기 초과 시 경고 | 등록됨 |
-| `protect-locked.js` | `PreToolUse` | `.factory/locks.json` 에 잠긴 파일(확정한 인수 테스트, 시나리오 E2E)을 고치는 Edit/Write/NotebookEdit 와, 그 경로가 들어간 셸 명령을 막는다. `locks.json` 에 잠금을 더하는 것은 허용하고, 빼거나 푸는 것은 막는다 | 등록됨 |
+| `protect-locked.js` | `PreToolUse` | `.factory/locks.json` 에 잠긴 파일(확정한 인수 테스트, 시나리오 E2E)을 수정하는 Edit/Write/NotebookEdit 와, 그 경로가 포함된 셸 명령을 차단한다. `locks.json` 에 잠금을 추가하는 것은 허용하고, 제외하거나 해제하는 것은 차단한다 | 등록됨 |
 | `repo-layout-guard.js` | `PreToolUse`(Bash) | 분리 저장소 구성(`repo.layout: split`)에서만 동작한다. 에이전트가 git 의 커밋, 스테이징, 브랜치 생성과 전환, 푸시, merge 를 직접 실행하면 제품 저장소에만 반영되어 작업 저장소와 어긋나므로, 실행 전에 차단하고 `repo-layout.js` 의 같은 동작을 안내한다. 조회 명령은 차단하지 않는다 | 등록됨 |
-| `unattended-guard.js` | `PreToolUse`(Bash) | 무인 실행(`/factory-run`)에서만 돈다. 실행기(`run.js`)가 넘긴 허용 목록(`FACTORY_ALLOW`)으로 `&&`, `;`, `|`, 반복문으로 묶은 명령의 조각을 하나씩 보고, 허용 밖 조각이 있으면 실행 전에 막고 그 조각과 고칠 방법을 알린다. 무인 실행이 아니면 아무것도 하지 않는다 | 등록됨 |
-| `reply-language.js` | `Stop` | 마지막 응답에서 코드와 주소를 뺀 본문의 한글 비율이 15% 미만이면(본문 200자 이상일 때) 한 번 되돌려 한국어로 다시 쓰게 한다. 원어로 쓰는 용어는 허용한다 | 등록됨 |
-| `post-edit.js` | `PostToolUse` | 민감 파일 알림. `.factory/edit-checks.json` 에 등록한 검사를 고친 파일에 맞춰 돌리고, 검사 실패는 에이전트에게 돌려준다(exit 2) | 등록됨 |
+| `unattended-guard.js` | `PreToolUse`(Bash) | 무인 실행(`/factory-run`)에서만 실행된다. 실행기(`run.js`)가 넘긴 허용 목록(`FACTORY_ALLOW`)으로 `&&`, `;`, `|`, 반복문으로 묶은 명령의 조각을 하나씩 보고, 허용 밖 조각이 있으면 실행 전에 차단하고 그 조각과 수정 방법을 알린다. 무인 실행이 아니면 아무것도 하지 않는다 | 등록됨 |
+| `reply-language.js` | `Stop` | 마지막 응답에서 코드와 주소를 제외한 본문의 한글 비율이 15% 미만이면(본문 200자 이상일 때) 한 번 되돌려 한국어로 다시 쓰게 한다. 원어로 쓰는 용어는 허용한다 | 등록됨 |
+| `post-edit.js` | `PostToolUse` | 민감 파일 알림. `.factory/edit-checks.json` 에 등록한 검사를 수정된 파일에 맞춰 실행하고, 검사 실패는 에이전트에게 반환한다(exit 2) | 등록됨 |
 
 ---
 
@@ -41,15 +41,15 @@ Hook 이란 Claude Code 내부의 특정 이벤트(사용자 프롬프트 제출
 팩토리를 새 프로젝트에 복사한 뒤, 해당 프로젝트에서:
 
 ### 1. 기본 Hook (auto-skill) 그대로 사용
-추가 설정 불필요. `settings.json` 에 이미 등록돼 있다. 키워드를 조정하려면 `.claude/skill-rules.json` 을 고친다.
+추가 설정 불필요. `settings.json` 에 이미 등록돼 있다. 키워드를 조정하려면 `.claude/skill-rules.json` 을 수정한다.
 
 ### 2. 편집 후 검사 등록
 
-`post-edit.js` 는 `.factory/edit-checks.json` 이 있을 때만 검사를 돈다. 형식과 등록 방법은 `/factory-config` 커맨드 문서의 "편집 후 검사" 절에 있다.
+`post-edit.js` 는 `.factory/edit-checks.json` 이 있을 때만 검사를 실행한다. 형식과 등록 방법은 `/factory-config` 커맨드 문서의 "편집 후 검사" 절에 있다.
 
 ### 잠금 풀기
 
-`protect-locked.js` 에 막힌 파일을 고쳐야 하면 사람이 편집기에서 `.factory/locks.json` 의 그 항목에 `"unlocked": true` 를 넣는다. 고친 뒤에는 커맨드가 `unlocked` 를 지워 다시 잠근다. 에이전트는 잠금을 풀 수 없다.
+`protect-locked.js` 에 차단된 파일을 수정해야 하면 사람이 편집기에서 `.factory/locks.json` 의 그 항목에 `"unlocked": true` 를 넣는다. 수정한 뒤에는 커맨드가 `unlocked` 를 삭제해 다시 잠근다. 에이전트는 잠금을 풀 수 없다.
 
 ### 3. 완전 커스텀 Hook 추가
 
