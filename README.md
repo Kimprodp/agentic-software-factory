@@ -1,7 +1,7 @@
 # Agentic Software Factory
 
 <p>
-  <img alt="Version" src="https://img.shields.io/badge/version-v3.1.0-1f4fd1">
+  <img alt="Version" src="https://img.shields.io/badge/version-v3.2.0-1f4fd1">
   <img alt="License" src="https://img.shields.io/badge/license-All%20rights%20reserved-555">
   <img alt="Requires" src="https://img.shields.io/badge/requires-Claude%20Code-d97757">
   <img alt="Node" src="https://img.shields.io/badge/node-%E2%89%A518-339933?logo=node.js&logoColor=white">
