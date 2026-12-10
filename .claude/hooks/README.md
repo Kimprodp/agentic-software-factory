@@ -13,7 +13,7 @@ Hook 이란 Claude Code 내부의 특정 이벤트(사용자 프롬프트 제출
 |---|---|---|
 | `SessionStart` | 세션 시작, 재개, 대화 압축 직후 | **session-context** (진행 중인 작업의 현재 단계와 합의 내용 주입) |
 | `UserPromptSubmit` | 사용자가 메시지 보낸 직후 | **auto-skill** (스킬 힌트 주입 + 보안·cleanup 주기 상기) |
-| `PreToolUse` | 도구 실행 직전 | **protect-locked** (잠긴 인수 테스트와 시나리오 파일 편집 막기), **unattended-guard** (무인 실행에서 묶은 명령의 허용 밖 조각 막기) |
+| `PreToolUse` | 도구 실행 직전 | **protect-locked** (잠긴 인수 테스트와 시나리오 파일 편집 막기), **protect-config** (에이전트 설정 파일 편집의 사람 확인), **unattended-guard** (무인 실행에서 묶은 명령의 허용 밖 조각 막기) |
 | `PostToolUse` | 도구 실행 직후 | **post-edit** (편집 후 검사) |
 | `Stop` | AI 응답 종료 시 | **reply-language** (마지막 응답의 한국어 확인) |
 | `SubagentStop` | 서브에이전트 종료 시 | (미사용) |
@@ -29,6 +29,7 @@ Hook 이란 Claude Code 내부의 특정 이벤트(사용자 프롬프트 제출
 | `session-context.js` | `SessionStart` | `.draft/` 의 progress 파일에서 현재 단계, 사람의 결정, 진행 중 합의를 요약해 세션 맥락에 주입한다. 새 세션이나 대화 압축 뒤에도 진행 중인 커맨드를 이어서 진행하게 한다. 지난 릴리스의 보관 폴더는 읽지 않고, 진행 중인 작업이 없으면 아무것도 주입하지 않는다 | 등록됨 |
 | `auto-skill.js` | `UserPromptSubmit` | `skill-rules.json` 키워드 매칭 + 스킬 frontmatter 자동 스캔으로 힌트 주입. 보안·cleanup 주기 초과 시 경고 | 등록됨 |
 | `protect-locked.js` | `PreToolUse` | `.factory/locks.json` 에 잠긴 파일(확정한 인수 테스트, 시나리오 E2E)을 수정하는 Edit/Write/NotebookEdit 와, 그 경로가 포함된 셸 명령을 차단한다. `locks.json` 에 잠금을 추가하는 것은 허용하고, 제외하거나 해제하는 것은 차단한다 | 등록됨 |
+| `protect-config.js` | `PreToolUse` | 에이전트 설정 파일(`.claude/settings*.json`, `.claude/hooks/`, `.mcp.json`, `CLAUDE.md`, `AGENTS.md`, `.vscode/`, `.cursor/`, 사용자 홈의 `~/.claude/settings*.json`, `~/.claude/hooks/`, `~/.claude/CLAUDE.md`, `~/.claude.json`)을 수정하는 Edit/Write/NotebookEdit 와 셸 명령(리디렉션, 쓰기 명령)을 대화형 세션에서는 사람 확인(`ask`)으로 전환하고, 무인 실행에서는 차단한다. 무인 실행에서는 실행기가 `FACTORY_CONFIG_EDIT_ALLOW` 로 지정한 경로만 허용한다(운영 러너 문서 세션의 `AGENTS.md`). 설계 초안(`.draft/`)과 설치, 업데이트 스크립트는 대상이 아니다. 경로 목록은 `.claude/scripts/factory/agent-config.js` 에 정의된다 | 등록됨 |
 | `repo-layout-guard.js` | `PreToolUse`(Bash) | 분리 저장소 구성(`repo.layout: split`)에서만 동작한다. 에이전트가 git 의 커밋, 스테이징, 브랜치 생성과 전환, 푸시, merge 를 직접 실행하면 제품 저장소에만 반영되어 작업 저장소와 어긋나므로, 실행 전에 차단하고 `repo-layout.js` 의 같은 동작을 안내한다. 조회 명령은 차단하지 않는다 | 등록됨 |
 | `unattended-guard.js` | `PreToolUse`(Bash) | 무인 실행(`/factory-run`)에서만 실행된다. 실행기(`run.js`)가 넘긴 허용 목록(`FACTORY_ALLOW`)으로 `&&`, `;`, `|`, 반복문으로 묶은 명령의 조각을 하나씩 보고, 허용 밖 조각이 있으면 실행 전에 차단하고 그 조각과 수정 방법을 알린다. 무인 실행이 아니면 아무것도 하지 않는다 | 등록됨 |
 | `reply-language.js` | `Stop` | 마지막 응답에서 코드와 주소를 제외한 본문의 한글 비율이 15% 미만이면(본문 200자 이상일 때) 한 번 되돌려 한국어로 다시 쓰게 한다. 원어로 쓰는 용어는 허용한다 | 등록됨 |

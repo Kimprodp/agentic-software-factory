@@ -2,6 +2,28 @@
 
 버전마다 변경 내용과 업데이트 조치를 기록한다. 제품의 `/factory-update` 가 설치 버전과 새 버전 사이의 절을 모아 제시한다.
 
+## v3.4.0 — 2026-12-10
+
+팩토리 개발 과정의 보안(에이전트 설정 파일 보호, 공급망 검사 확장, MCP 신뢰 정책, 외부 텍스트 규칙), 운영 러너의 이슈 첨부 이미지 전달, 실행 비용의 집계와 상한을 추가했다.
+
+### 변경
+
+- 설정 보호 훅(`protect-config.js`): 에이전트 설정 파일(`.claude/settings*.json`, `.claude/hooks/`, `.mcp.json`, `CLAUDE.md`, `AGENTS.md`, `.vscode/`, `.cursor/`, 사용자 홈의 Claude Code 설정)을 고치는 편집과 셸 명령을 대화형 세션에서는 사람 확인으로 돌리고, 무인 실행에서는 차단한다. 운영 러너 문서 세션의 `AGENTS.md`(개선 반영)만 허용한다. 설치와 업데이트 스크립트는 대상이 아니다
+- MCP 신뢰 정책: `.claude/settings.json` 에 `enableAllProjectMcpServers: false` 를 두고, 무인 세션(`/factory-run`, 운영 러너)은 `--strict-mcp-config` 로 MCP 서버를 읽지 않는다. 공통 작업 규칙에 MCP 서버 허용 목록(`.mcp.json`)과 판 고정, `.mcp.json` 변경의 사람 리뷰를 두었다
+- 공통 작업 규칙에 개발 과정 보안 절을 추가했다: 외부 텍스트(웹 문서, 오류 메시지, 의존성 README, 이슈 본문, 첨부 이미지)는 데이터, 웹 검색 결과만으로 의존성을 추가하지 않음, 에이전트 설정 파일, MCP 서버, 무인 실행 격리(WSL2, devcontainer, 샌드박스) 권장, 개발 PC 에 운영 비밀값을 두지 않음. 조사 에이전트와 구현 에이전트에도 외부 텍스트 원칙을 적용했다
+- 리뷰 전 검사 `supply`: 에이전트 설정 파일 변경, 잠금 파일(package-lock.json, pnpm-lock.yaml, yarn.lock, poetry.lock, uv.lock, Cargo.lock, go.sum)에 새로 생긴 하위 의존성, 새 설치 스크립트를 보류로 보고한다. `deps` 와 `all` 이 함께 실행하며, `--automerge` 이면 보류에서 종료 코드 1 이다
+- Dependabot 자동 merge: 공급망 검사가 보류를 내면 자동 merge 를 걸지 않고 PR 에 사유를 댓글로 기록하며, 남아 있는 자동 merge 를 해제한다
+- 리뷰 전 검사 `deps`: requirements*.txt, pyproject.toml, go.mod, Cargo.toml 의 새 의존성을 PyPI, Go 모듈 프록시, crates.io 에서 실재 확인한다. 유명 패키지(`.claude/factory/popular-packages.json`)와 이름이 비슷한 패키지, 유명 그룹 ID 와 비슷한 Maven 그룹을 보고한다
+- 운영 러너의 읽기 자료 준비가 이슈 본문과 댓글의 첨부 이미지를 `context/attachments/` 에 내려받고(10개, 개당 10MB, PNG, JPEG, GIF, WebP), `issue.md` 에 첨부 목록을 기록한다. `/issue-triage` 와 `/issue-analyze` 는 첨부 이미지를 Read 로 확인한다
+- 실행 비용: `run.js cost` 가 실행 기록의 비용을 기간, 마일스톤, 커맨드별로 집계한다. `run.budget_usd`(마일스톤당)에 이르면 실행기가 다음 커맨드를 시작하지 않고 멈추며, `ops.budget_usd`(이슈당)에 이르면 운영 러너가 세션을 시작하지 않고 「사람 판단 필요」 로 전환한다. 상한이 없으면 동작은 그대로다. 마일스톤 보고서의 측정 절에 실행 비용을 기록한다
+
+### 업데이트 조치
+
+- `/factory-update` 로 새 판을 설치하면 `.claude/settings.json` 에 설정 보호 훅과 `enableAllProjectMcpServers: false` 가 들어간다. 이후 세션에서 에이전트 설정 파일을 고치면 확인 창이 뜬다. 프로젝트 MCP 서버를 쓰고 있으면 서버마다 승인하고, `.mcp.json` 의 서버 판을 정확한 버전이나 다이제스트로 고정한다
+- 이슈 처리 워크플로(`issue-handle.yml`)와 Dependabot 자동 merge 워크플로(`dependabot-automerge.yml`)를 새 템플릿으로 교체한다(`/deploy-setup`). 분리 저장소 구성이면 `.factory/workflows/` 원본을 교체하고 `workflow-split.js sync` 를 실행한다
+- 실행 비용 상한을 쓰려면 `/factory-config` 로 `run.budget_usd`, `ops.budget_usd` 를 추가한다. 이전 실행 기록에는 마일스톤이 없어 마일스톤별 집계와 마일스톤 상한에 포함되지 않는다
+- 무인 실행에서 MCP 서버를 쓰던 프로젝트는 무인 세션이 MCP 서버를 읽지 않으므로 해당 절차를 대화형 세션으로 이관한다
+
 ## v3.3.0 — 2026-12-09
 
 서비스 블루프린트를 표준 배치로 변경하고, 저장 범위를 핵심 자산 장에서 제품 아키텍처로 옮겼다.

@@ -68,6 +68,7 @@ jobs:
       agent: ${{ steps.r.outputs.agent }}
       number: ${{ steps.r.outputs.number }}
       state: ${{ steps.r.outputs.state }}
+      budget_left: ${{ steps.r.outputs.budget_left }}
     steps:
       - id: app
         # 팩토리 GitHub App 의 토큰. 이 토큰으로 쓴 이슈, PR, push 는 다른 워크플로(CI, 이슈 처리)를 시작한다
@@ -132,6 +133,7 @@ jobs:
           if-no-files-found: ignore
 
   # 읽기 세션에 넘길 자료. 토큰을 가진 이 작업이 이슈와 관련 목록을 파일로 받는다. AI 가 끼지 않는다
+  # 이슈 본문과 댓글의 첨부 이미지도 context/attachments/ 에 받는다(10개, 개당 10MB, PNG·JPEG·GIF·WebP). 세션은 Read 로 이미지를 연다
   read-context:
     name: 읽기 자료 준비
     needs: dispatcher
@@ -207,6 +209,7 @@ jobs:
         env:
           CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           COMMAND: ${{ needs.dispatcher.outputs.command }}
+          FACTORY_BUDGET_USD: ${{ needs.dispatcher.outputs.budget_left }}
           # 원인 분석과 서비스 정상화 확인에 쓰는 읽기 전용 토큰(모니터링, 오류 추적)을 여기에 더한다. 운영 접속 정보는 넣지 않는다
         run: node .claude/scripts/factory/ops-run.js --role read --command "$COMMAND"
       - name: 출력 비밀값 검사
@@ -272,6 +275,7 @@ jobs:
           CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           GH_TOKEN: ${{ steps.app.outputs.token }}
           COMMAND: ${{ needs.dispatcher.outputs.command }}
+          FACTORY_BUDGET_USD: ${{ needs.dispatcher.outputs.budget_left }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
@@ -335,6 +339,7 @@ jobs:
           CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           GH_TOKEN: ${{ steps.app.outputs.token }}
           COMMAND: ${{ needs.dispatcher.outputs.command }}
+          FACTORY_BUDGET_USD: ${{ needs.dispatcher.outputs.budget_left }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"

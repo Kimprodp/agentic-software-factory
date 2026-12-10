@@ -69,6 +69,7 @@ AI 를 사용하지 않는 운영 워크플로는 다음과 같다: 초동 조�
 |---|---|---|
 | `auto-skill.js` | UserPromptSubmit | 프롬프트에 맞는 커맨드 힌트 주입, 보안 감사와 기술 부채 점검 주기 알림 |
 | `protect-locked.js` | PreToolUse | `.factory/locks.json` 에 등록된 인수 테스트와 시나리오 E2E 파일의 편집 차단. 잠금 추가는 허용하며, 해제는 사람이 해당 항목에 `"unlocked": true` 를 지정해 수행 |
+| `protect-config.js` | PreToolUse | 에이전트 설정 파일(`.claude/settings*.json`, `.claude/hooks/`, `.mcp.json`, `CLAUDE.md`, `AGENTS.md`, `.vscode/`, `.cursor/`, 사용자 홈의 Claude Code 설정)을 수정하는 편집과 셸 명령을 대화형 세션에서는 사람 확인으로 전환하고, 무인 실행에서는 차단. 설치와 업데이트 스크립트는 대상에서 제외 |
 | `unattended-guard.js` | PreToolUse(Bash) | 무인 실행(`/factory-run`)에서만 동작. 여러 명령을 결합한 셸 명령에서 허용 목록 밖의 조각을 찾아 실행 전에 차단하고 해당 조각을 알림 |
 | `post-edit.js` | PostToolUse | 민감 파일 알림, `.factory/edit-checks.json` 에 등록된 편집 후 검사 실행. 검사 실패 결과를 에이전트에 반환 |
 

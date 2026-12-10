@@ -34,6 +34,8 @@ argument-hint: [pause | resume | status | --max <커맨드 수>]
 2. 자율 수준을 확인한다. 실행기가 호출할 단계(P3-5 ~ P3-13)가 모두 A0 이나 A1 이면 무인으로 실행해도 단계마다 중단된다는 사실을 알리고 계속 진행 여부를 확인한다. 수준은 `/factory-config` 나 다음 마일스톤의 `/milestone-start` 에서 변경한다.
 3. `.factory/config.yaml` 의 `run.allow` 에 프로젝트의 빌드와 테스트 명령이 있는지 확인한다(예: `Bash(./gradlew:*)`, `Bash(npm test:*)`, `Bash(pytest:*)`). 없으면 무인 세션에서 테스트를 실행할 수 없으므로, 추가할 명령을 제안하고 승인을 받아 `/factory-config` 와 같은 방식으로 추가한다.
 4. 작업 트리에 커밋하지 않은 변경이 있으면 알린다. 실행기가 호출하는 커맨드가 해당 변경을 함께 커밋할 수 있다.
+5. 실행 환경의 격리를 확인한다. 무인 세션의 셸 명령은 허용 목록 안에서도 프로젝트 밖의 파일(홈의 인증 파일, 다른 프로젝트)을 읽을 수 있으므로, 개발 PC 의 다른 자료와 분리된 환경에서 실행하기를 권장한다. 권장 환경은 WSL2, devcontainer, 지원 운영체제(Linux, macOS, WSL2)의 Claude Code 샌드박스(`run.sandbox: true`)다. 네이티브 Windows 에서 `run.sandbox` 가 꺼진 채 실행하려 하면 이 사실을 한 번 알리고 진행 여부를 확인한다. 개발 PC 에 운영 비밀값을 두지 않는 원칙(공통 작업 규칙의 개발 과정 보안)도 함께 안내한다.
+6. 실행 비용 상한(`run.budget_usd`)을 확인한다. 설정되어 있으면 지금까지의 누적 비용(`node .claude/scripts/factory/run.js cost`)과 상한을 함께 제시한다. 누적 비용이 상한 이상이면 실행기가 커맨드를 시작하지 않으므로, 상한을 올릴지 `/factory-config` 로 확인한다.
 
 ## Phase 1: 실행
 
@@ -43,7 +45,8 @@ node .claude/scripts/factory/run.js [--max <커맨드 수>]
 
 - 실행 시간이 길므로 백그라운드로 실행하고, 종료되면 결과를 제시한다. 대화를 계속하면서 기다려도 된다
 - 실행 전에 호출 예정 커맨드만 확인하려면 `--dry-run` 을 사용한다
-- 커맨드별 소요 시간, 사용량, 결과 앞부분, 거절된 도구가 `.factory/run-log.jsonl` 에 기록된다
+- 커맨드별 소요 시간, 사용량과 비용, 마일스톤과 슬라이스, 결과 앞부분, 거절된 도구가 `.factory/run-log.jsonl` 에 기록된다
+- 실행 비용이 상한(`run.budget_usd`, 마일스톤마다)에 이르면 실행기가 다음 커맨드를 시작하지 않고 중단하며 알린다. 상한이 없으면 비용으로 중단하지 않는다
 - 진행 위치와 상태는 입력창 위 두 줄과 `/factory-dashboard` 패널(진행 대시보드)에서 확인한다. 무인 세션에는 표시되지 않고, 사람이 연 대화형 세션에 표시된다
 - 실행이 중단되거나 종료되면 알린다(위치, 상태, 이유, 호출한 커맨드 수). 커맨드 하나가 `notify.idle_minutes` 를 넘게 실행되면 한 번 알린다. 알림 경로는 데스크톱 알림과 웹훅이며 `.factory/config.yaml` 의 `notify` 로 설정한다. 웹훅 주소는 `notify.webhook_env` 가 가리키는 환경 변수에 둔다
 
@@ -75,7 +78,7 @@ node .claude/scripts/factory/run.js [--max <커맨드 수>]
 | `parallel <슬라이스> <슬라이스> ...` | 서로 의존이 없는 슬라이스의 동시 진행. `run.parallel` 이 슬라이스 수 이상이고, 진행 상태의 다음 커맨드가 `/slice-start` 일 때만 실행. 슬라이스마다 프로젝트 옆 `<프로젝트>-wt/<슬라이스>/` 에 git worktree 를 생성해 실행기를 별도로 실행. 슬라이스 마감은 한 번에 하나씩 차례로 실행하고, merge 는 조정자가 원래 작업 폴더에서 수행. 모두 merge 되면 원래 작업 폴더에서 진행 상태를 계속 진행할 수 있도록 기록하고 worktree 삭제. 의존 여부는 사람이 `milestones.md` 의 슬라이스 표를 근거로 판단하여 선택. `node .claude/scripts/factory/parallel.js <슬라이스> ...` |
 | `pause` | `state.js pause` 로 진행 상태를 일시정지로 변경. 실행 중인 실행기는 현재 커맨드를 마친 뒤 다음 커맨드를 호출하지 않음. 현재 커맨드가 같은 작업 트리를 수정하는 중이므로, 실행기의 중단 알림을 기다린 뒤 직접 작업 |
 | `resume` | 일시정지 동안의 변경(커밋, 문서, 결정)을 먼저 읽고 요약. 남은 작업 계획(`tasks.md`, tech-spec)과 어긋나면 수정 사항을 제안해 승인. 이후 `state.js resume` 으로 일시정지를 해제하고 실행기 재호출 |
-| `status` | 진행 상태, 최근 이력, `run-log.jsonl` 의 마지막 몇 줄 표시 |
+| `status` | 진행 상태, 최근 이력, `run-log.jsonl` 의 마지막 몇 줄, 진행 중인 마일스톤의 실행 비용(`run.js cost --milestone <마일스톤>`)과 상한 표시 |
 
 ---
 
@@ -90,4 +93,5 @@ node .claude/scripts/factory/run.js [--max <커맨드 수>]
 | 검사 명령 거절로 중단 | 거절된 명령을 제시하고, 프로젝트에 필요한 명령이면 `run.allow` 에 추가할지 확인. 금지 목록의 명령은 추가하지 않음 |
 | 그 밖의 명령 거절 | 중단하지 않음. `status` 에서 실행 기록의 거절된 명령을 제시하고, 자주 나오는 명령은 `run.allow` 에 추가할지 확인 |
 | 메모리나 시간 부족 | `--max` 를 줄이고, `run.after_command` 에 빌드 데몬 정지 명령(예: `./gradlew --stop`) 설정 |
+| 실행 비용 상한 도달 | 실행기 중단. `run.js cost` 의 집계(마일스톤별 총액, 비싼 커맨드)를 제시하고, 상한을 올릴지(`/factory-config`) 남은 작업을 사람이 진행할지 확인 |
 | `claude` 명령을 찾지 못함 | Claude Code CLI 가 PATH 에 있는지 확인하도록 안내 |

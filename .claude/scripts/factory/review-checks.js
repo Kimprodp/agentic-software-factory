@@ -5,9 +5,15 @@
  *   node .claude/scripts/factory/review-checks.js tests  [--base <ref>] [--head <ref>] [--spec <tech-spec> --task <번호>]
  *       시험 약화: 시험 파일 삭제, 새로 넣은 건너뛰기·단독 실행 표시(@Disabled, it.skip, xit, .only 등)는 차단.
  *       단언 수·시험 수 감소, 작업 범위 밖 시험 파일 수정은 보고
- *   node .claude/scripts/factory/review-checks.js deps   [--base <ref>] [--head <ref>] [--offline]
- *       새 의존성 목록(npm package.json, Gradle, Maven pom.xml)과 레지스트리 실재 확인. 레지스트리에 없는 패키지는 차단.
- *       레지스트리에 닿지 못하면 확인 못 함으로 차단한다(--offline 이면 보고만)
+ *   node .claude/scripts/factory/review-checks.js deps   [--base <ref>] [--head <ref>] [--offline] [--automerge]
+ *       새 의존성 목록(npm package.json, Gradle, Maven pom.xml, PyPI requirements*.txt·pyproject.toml, Go go.mod, Cargo Cargo.toml)과
+ *       레지스트리 실재 확인. 레지스트리에 없는 패키지는 차단. 레지스트리에 닿지 못하면 확인 못 함으로 차단한다(--offline 이면 보고만).
+ *       유명 패키지(.claude/factory/popular-packages.json)와 이름이 비슷한 패키지, 유명 그룹 ID 와 비슷한 Maven 그룹은 보고한다.
+ *       공급망(supply) 검사를 함께 돌린다
+ *   node .claude/scripts/factory/review-checks.js supply [--base <ref>] [--head <ref>] [--automerge]
+ *       자동 merge 를 멈춰야 하는 변경(보류): 에이전트 설정 파일(.claude/settings*.json, .claude/hooks/, .mcp.json, CLAUDE.md, AGENTS.md,
+ *       .vscode/, .cursor/) 변경, 잠금 파일(package-lock.json, pnpm-lock.yaml, yarn.lock, poetry.lock, uv.lock, Cargo.lock, go.sum)에
+ *       새로 생긴 하위 의존성, 새 설치 스크립트(잠금 파일의 hasInstallScript·requiresBuild, package.json 의 preinstall·install·postinstall)
  *   node .claude/scripts/factory/review-checks.js scope  --spec <tech-spec> --task <번호> [--base <ref>] [--head <ref>]
  *       바뀐 파일과 tech-spec 12절 작업 분해의 「변경 파일 범위」를 비교해 범위 밖 파일을 보고
  *   node .claude/scripts/factory/review-checks.js dup    [--base <ref>] [--head <ref>] [--min-lines 8] [--include-tests]
@@ -16,11 +22,13 @@
  *       바뀐 OpenAPI 계약을 기준과 비교해 하위 호환을 깨면 차단. 같은 변경에 그 계약 파일 이름을 적은 ADR 이 있으면 허용(의도한 변경).
  *       AsyncAPI 계약은 사람이 확인하도록 보고
  *   node .claude/scripts/factory/review-checks.js all    [--base <ref>] [--head <ref>] [--spec <tech-spec> --task <번호>] [--offline]
- *       tests, deps, dup(그리고 --spec 이 있으면 scope)을 한 번에
+ *       tests, deps, supply, dup(그리고 --spec 이 있으면 scope)을 한 번에
  *   공통: --json 이면 결과를 JSON 으로 출력한다(리뷰 에이전트 입력용). --out <파일> 이면 JSON 을 파일로도 남긴다
+ *   --automerge: 보류가 하나라도 있으면 차단처럼 종료 코드 1 로 끝낸다. 자동 merge 워크플로(dependabot-automerge.yml)가 쓴다.
+ *       보류는 사람이 리뷰하면 merge 할 수 있는 변경이라 평소(CI, 작업 마감)에는 보고로만 다룬다
  *
  * --head 가 없으면 작업 트리(커밋하지 않은 변경과 새 파일 포함)를 본다. --base 기본값은 HEAD 다.
- * 종료 코드: 0 통과(보고만 있어도 0), 1 차단할 문제, 2 사용법이나 git 오류.
+ * 종료 코드: 0 통과(보고와 보류만 있어도 0), 1 차단할 문제(--automerge 면 보류 포함), 2 사용법이나 git 오류.
  * 차단은 결정적이고 오탐이 적은 것만 한다. 나머지는 리뷰어(@ai-code-reviewer 등)가 판단하도록 보고한다.
  * 의도한 건너뛰기는 그 줄에 「review-checks: allow-skip <이유>」 를 적으면 보고로 낮춘다.
  * 사내 저장소에만 있는 패키지는 .factory/config.yaml 의 review.private_packages 에 이름 패턴(정규식)을 적어 실재 확인에서 뺀다.
@@ -32,6 +40,7 @@ const fs = require("fs");
 const os = require("os");
 const path = require("path");
 const { spawnSync } = require("child_process");
+const { agentConfigKind } = require("./agent-config");
 
 // ─── git ───────────────────────────────────────────────
 
@@ -284,13 +293,150 @@ function mavenDeps(text) {
   return out;
 }
 
+/** PyPI 이름 정규화(PEP 503). 대소문자와 -, _, . 의 차이를 같은 이름으로 본다 */
+const pypiName = (n) => String(n).toLowerCase().replace(/[-_.]+/g, "-");
+
+/** 요구사항 문자열(PEP 508)의 패키지 이름과 버전 조건. 직접 주소(name @ url)와 로컬 경로는 레지스트리 패키지가 아니므로 null */
+function pep508(spec) {
+  const t = String(spec).trim();
+  if (!t || /\s@\s/.test(t) || /^(git\+|https?:|file:|\.|\/)/.test(t)) return null;
+  const m = t.match(/^([A-Za-z0-9][A-Za-z0-9._-]*)(\[[^\]]*\])?/);
+  if (!m) return null;
+  return { name: pypiName(m[1]), version: (t.slice(m[0].length).split(";")[0].match(/[<>=!~].*/) || [""])[0].trim() };
+}
+
+/** requirements*.txt 의 패키지 이름과 버전 조건. 옵션 줄(-r, -e, --index-url)과 주석은 건너뛴다. 순수 함수 */
+function requirementsDeps(text) {
+  const out = {};
+  for (const raw of String(text || "").split(/\r?\n/)) {
+    const line = raw.replace(/(^|\s)#.*$/, "").trim();
+    if (!line || line.startsWith("-")) continue;
+    const r = pep508(line);
+    if (r) out[r.name] = r.version;
+  }
+  return out;
+}
+
+/** 대괄호 배열 본문에서 문자열 항목만 꺼낸다. 인라인 표({ include-group = "x" })는 제외한다 */
+function tomlArrayStrings(body) {
+  return [...String(body).replace(/\{[^}]*\}/g, " ").matchAll(/"([^"]*)"|'([^']*)'/g)].map((m) => (m[1] !== undefined ? m[1] : m[2]));
+}
+
+/**
+ * pyproject.toml 의 의존성. PEP 621([project] dependencies, [project.optional-dependencies]), PEP 735([dependency-groups]),
+ * uv 의 dev-dependencies, Poetry([tool.poetry.dependencies], [tool.poetry.group.<이름>.dependencies]). 경로, git, url 의존성은 제외. 순수 함수
+ */
+function pyprojectDeps(text) {
+  const out = {};
+  const lines = String(text || "").split(/\r?\n/);
+  let table = "";
+  for (let i = 0; i < lines.length; i++) {
+    const t = lines[i].replace(/\s+#.*$/, "").trim();
+    const h = t.match(/^\[{1,2}\s*([^\]]+?)\s*\]{1,2}$/);
+    if (h) {
+      table = h[1].replace(/["']/g, "");
+      continue;
+    }
+    const kv = t.match(/^("?)([A-Za-z0-9_.-]+)\1\s*=\s*(.*)$/);
+    if (!kv) continue;
+    const key = kv[2];
+    let value = kv[3];
+    const arrayTable = (table === "project" && key === "dependencies") || table === "project.optional-dependencies" || table === "dependency-groups" || (table === "tool.uv" && key === "dev-dependencies");
+    if (arrayTable && value.startsWith("[")) {
+      let depth = (value.match(/\[/g) || []).length - (value.match(/\]/g) || []).length;
+      while (depth > 0 && i + 1 < lines.length) {
+        const next = lines[++i].replace(/\s+#.*$/, "");
+        value += "\n" + next;
+        depth += (next.match(/\[/g) || []).length - (next.match(/\]/g) || []).length;
+      }
+      for (const spec of tomlArrayStrings(value)) {
+        const r = pep508(spec);
+        if (r) out[r.name] = r.version;
+      }
+      continue;
+    }
+    if (/^tool\.poetry\.(dev-)?dependencies$/.test(table) || /^tool\.poetry\.group\.[^.]+\.dependencies$/.test(table)) {
+      if (key.toLowerCase() === "python" || /\b(path|git|url)\s*=/.test(value)) continue;
+      const ver = (value.match(/^["']([^"']*)["']/) || value.match(/version\s*=\s*["']([^"']*)["']/) || [])[1] || "";
+      out[pypiName(key)] = ver;
+    }
+  }
+  return out;
+}
+
+/** go.mod 의 require 모듈과 버전(블록과 한 줄 형식). replace, exclude 는 보지 않는다. 순수 함수 */
+function goModDeps(text) {
+  const out = {};
+  let inBlock = false;
+  for (const raw of String(text || "").split(/\r?\n/)) {
+    const line = raw.replace(/\/\/.*$/, "").trim();
+    if (inBlock) {
+      if (line === ")") { inBlock = false; continue; }
+      const m = line.match(/^(\S+)\s+(\S+)/);
+      if (m) out[m[1]] = m[2];
+      continue;
+    }
+    if (/^require\s*\($/.test(line)) { inBlock = true; continue; }
+    const one = line.match(/^require\s+(\S+)\s+(\S+)/);
+    if (one) out[one[1]] = one[2];
+  }
+  return out;
+}
+
+/**
+ * Cargo.toml 의 의존성([dependencies], [dev-dependencies], [build-dependencies], [workspace.dependencies],
+ * [target.<조건>.dependencies], [dependencies.<이름>] 형식). package = "<실제 이름>" 으로 바꾼 이름은 실제 이름으로,
+ * 경로(path), git, workspace = true 의존성은 제외한다. 순수 함수
+ */
+function cargoDeps(text) {
+  const out = {};
+  const DEP_TABLE = /^(workspace\.|target\.[^\]]+?\.)?(dev-|build-)?dependencies$/;
+  let table = "";
+  let single = null; // [dependencies.<이름>] 표의 { name, skip, version }
+  const flush = () => {
+    if (single && !single.skip) out[single.name] = single.version || "";
+    single = null;
+  };
+  for (const raw of String(text || "").split(/\r?\n/)) {
+    const t = raw.replace(/\s+#.*$/, "").trim();
+    const h = t.match(/^\[\s*([^\]]+?)\s*\]$/);
+    if (h) {
+      flush();
+      table = h[1].replace(/["']/g, "");
+      const sub = table.match(/^(?:workspace\.|target\..+?\.)?(?:dev-|build-)?dependencies\.([A-Za-z0-9_-]+)$/);
+      if (sub) single = { name: sub[1], skip: false, version: "" };
+      continue;
+    }
+    const kv = t.match(/^([A-Za-z0-9_-]+)\s*=\s*(.*)$/);
+    if (!kv) continue;
+    if (single) {
+      if (/^(path|git|workspace)$/.test(kv[1])) single.skip = true;
+      else if (kv[1] === "package") single.name = (kv[2].match(/["']([^"']+)["']/) || [])[1] || single.name;
+      else if (kv[1] === "version") single.version = (kv[2].match(/["']([^"']+)["']/) || [])[1] || "";
+      continue;
+    }
+    if (!DEP_TABLE.test(table)) continue;
+    const value = kv[2];
+    if (/\b(path|git)\s*=|\bworkspace\s*=\s*true/.test(value)) continue;
+    const renamed = (value.match(/\bpackage\s*=\s*["']([^"']+)["']/) || [])[1];
+    const ver = (value.match(/^["']([^"']*)["']/) || value.match(/version\s*=\s*["']([^"']*)["']/) || [])[1] || "";
+    out[renamed || kv[1]] = ver;
+  }
+  flush();
+  return out;
+}
+
 const MANIFESTS = [
   { re: /(^|\/)package\.json$/, eco: "npm", parse: npmDeps },
   { re: /(^|\/)build\.gradle(\.kts)?$|(^|\/)libs\.versions\.toml$/, eco: "maven", parse: gradleDeps },
   { re: /(^|\/)pom\.xml$/, eco: "maven", parse: mavenDeps },
+  { re: /(^|\/)requirements[^/]*\.txt$/, eco: "pypi", parse: requirementsDeps },
+  { re: /(^|\/)pyproject\.toml$/, eco: "pypi", parse: pyprojectDeps },
+  { re: /(^|\/)go\.mod$/, eco: "go", parse: goModDeps },
+  { re: /(^|\/)Cargo\.toml$/, eco: "cargo", parse: cargoDeps },
 ];
 // 이 검사가 읽지 않는 의존성 파일. 바뀌면 사람이 보도록 보고한다
-const OTHER_MANIFESTS = /(^|\/)(requirements[^/]*\.txt|pyproject\.toml|Pipfile|go\.mod|Cargo\.toml|Gemfile|composer\.json|pubspec\.yaml|\.csproj)$/;
+const OTHER_MANIFESTS = /(^|\/)(Pipfile|Gemfile|composer\.json|pubspec\.yaml|[^/]+\.csproj)$/;
 const SKIP_DIRS = /(^|\/)(node_modules|build|dist|target|\.gradle|\.claude|\.draft|\.factory|vendor)\//;
 
 /** 기준과 비교해 새로 들어온 의존성. 순수 함수 */
@@ -317,7 +463,8 @@ async function fetchStatus(url) {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), 15000);
   try {
-    const res = await fetch(url, { signal: ctrl.signal, headers: { accept: "application/json" } });
+    // crates.io 는 User-Agent 가 없는 요청을 거절한다
+    const res = await fetch(url, { signal: ctrl.signal, headers: { accept: "application/json", "user-agent": "sw-factory-review-checks" } });
     let body = null;
     if (res.ok && /json/.test(res.headers.get("content-type") || "")) body = await res.json().catch(() => null);
     return { status: res.status, body };
@@ -326,19 +473,40 @@ async function fetchStatus(url) {
   }
 }
 
+/** Go 모듈 프록시의 경로 표기. 대문자는 ! 와 소문자로 바꾼다 */
+const goEscape = (m) => m.replace(/[A-Z]/g, (c) => "!" + c.toLowerCase());
+
+/** 레지스트리 조회 주소. 순수 함수 */
+function registryUrl(dep) {
+  if (dep.eco === "npm") return `https://registry.npmjs.org/${dep.name.startsWith("@") ? "@" + encodeURIComponent(dep.name.slice(1)) : encodeURIComponent(dep.name)}`;
+  if (dep.eco === "pypi") return `https://pypi.org/pypi/${encodeURIComponent(dep.name)}/json`;
+  if (dep.eco === "go") return `https://proxy.golang.org/${goEscape(dep.name)}/@latest`;
+  if (dep.eco === "cargo") return `https://crates.io/api/v1/crates/${encodeURIComponent(dep.name)}`;
+  const [g, a] = dep.name.split(":");
+  return `https://repo1.maven.org/maven2/${g.replace(/\./g, "/")}/${a}/maven-metadata.xml`;
+}
+
+/** 응답 본문에서 패키지를 처음 만든 시각. npm 은 time.created, PyPI 는 가장 이른 배포 시각, crates.io 는 crate.created_at */
+function createdAt(dep, body) {
+  if (!body) return undefined;
+  if (dep.eco === "npm") return body.time && body.time.created;
+  if (dep.eco === "cargo") return body.crate && body.crate.created_at;
+  if (dep.eco === "pypi" && body.releases) {
+    const times = Object.values(body.releases).flat().map((f) => f && f.upload_time_iso_8601).filter(Boolean).sort();
+    return times[0];
+  }
+  return undefined;
+}
+
 /** 레지스트리에 실재하는지. 반환: { exists: true|false|null(확인 못 함), created } */
 async function exists(dep, fetcher = fetchStatus) {
-  let url;
-  if (dep.eco === "npm") url = `https://registry.npmjs.org/${dep.name.startsWith("@") ? "@" + encodeURIComponent(dep.name.slice(1)) : encodeURIComponent(dep.name)}`;
-  else {
-    const [g, a] = dep.name.split(":");
-    url = `https://repo1.maven.org/maven2/${g.replace(/\./g, "/")}/${a}/maven-metadata.xml`;
-  }
+  const url = registryUrl(dep);
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
       const r = await fetcher(url);
-      if (r.status === 200) return { exists: true, created: r.body && r.body.time && r.body.time.created };
-      if (r.status === 404) return { exists: false };
+      if (r.status === 200) return { exists: true, created: createdAt(dep, r.body) };
+      // Go 모듈 프록시는 없는 모듈에 410 을 준다
+      if (r.status === 404 || (dep.eco === "go" && r.status === 410)) return { exists: false };
     } catch {
       // 다시 한 번 시도한 뒤 확인 못 함으로 둔다
     }
@@ -346,21 +514,256 @@ async function exists(dep, fetcher = fetchStatus) {
   return { exists: null };
 }
 
-/** 새 의존성 판정. 없는 패키지는 차단, 확인 못 함은 offline 이 아니면 차단. 갓 만든 npm 패키지는 보고 */
-async function judgeDeps(found, { offline, privatePatterns = [], fetcher, now = Date.now() } = {}) {
+// ─── 이름 유사성 ───────────────────────────────────────
+
+/** 편집 거리(Damerau-Levenshtein 의 제한형). 이웃한 두 글자의 자리 바꿈(lodash → lodahs)도 한 번으로 센다. 순수 함수 */
+function editDistance(a, b) {
+  if (a === b) return 0;
+  const d = Array.from({ length: a.length + 1 }, (_, i) => [i, ...Array(b.length).fill(0)]);
+  for (let j = 0; j <= b.length; j++) d[0][j] = j;
+  for (let i = 1; i <= a.length; i++) {
+    for (let j = 1; j <= b.length; j++) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + cost);
+      if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) d[i][j] = Math.min(d[i][j], d[i - 2][j - 2] + 1);
+    }
+  }
+  return d[a.length][b.length];
+}
+
+/** 비교용 이름. 생태계마다 레지스트리가 같은 이름으로 보는 차이(대소문자, -와 _)를 없앤다 */
+function canonical(eco, name) {
+  const n = String(name).toLowerCase();
+  if (eco === "pypi") return pypiName(n);
+  if (eco === "cargo") return n.replace(/_/g, "-");
+  return n;
+}
+
+/** 이름이 비슷하다고 볼 거리. 짧은 이름은 우연히 비슷한 이름이 많아 1, 8자 이상은 2. 4자 미만은 보지 않는다 */
+const nearLimit = (len) => (len < 4 ? 0 : len < 8 ? 1 : 2);
+
+function loadPopular(file = path.join(__dirname, "..", "..", "factory", "popular-packages.json")) {
+  try {
+    return JSON.parse(fs.readFileSync(file, "utf-8"));
+  } catch {
+    return {};
+  }
+}
+
+/**
+ * 유명 패키지와 이름이 비슷한 새 의존성(이름 바꿔치기, Typosquatting 의심). 목록에 있는 이름 그대로면 보지 않는다.
+ * Maven 은 group:artifact 전체 비교에 더해, 유명 artifact 를 다른 그룹이 배포한 경우와 유명 그룹 ID 접두사와 비슷한 그룹을 본다. 순수 함수
+ */
+function similarNames(dep, popular) {
+  const out = [];
+  const list = (popular && popular[dep.eco]) || [];
+  const name = canonical(dep.eco, dep.name);
+  const known = new Set(list.map((p) => canonical(dep.eco, p)));
+  if (known.has(name)) return out;
+  if (dep.eco === "maven") {
+    const [g, a] = name.split(":");
+    for (const p of known) {
+      const [pg, pa] = p.split(":");
+      if (pa === a && pg !== g && editDistance(pg, g) <= 2) out.push(`${p} 와 artifact 가 같고 그룹 ID 가 비슷하다`);
+    }
+    const groups = ((popular && popular.maven_groups) || []).map((x) => x.toLowerCase());
+    if (!groups.some((pg) => g === pg || g.startsWith(pg + "."))) {
+      for (const pg of groups) {
+        const head = g.slice(0, pg.length);
+        const d = editDistance(head, pg);
+        if (d > 0 && d <= nearLimit(pg.length)) {
+          out.push(`그룹 ID ${g} 가 유명 그룹 ${pg} 와 비슷하다(편집 거리 ${d})`);
+          break;
+        }
+      }
+    }
+    return out;
+  }
+  for (const p of known) {
+    const limit = nearLimit(p.length);
+    if (!limit || Math.abs(p.length - name.length) > limit) continue;
+    const d = editDistance(name, p);
+    if (d > 0 && d <= limit) out.push(`유명 패키지 ${p} 와 이름이 비슷하다(편집 거리 ${d})`);
+  }
+  return out;
+}
+
+/** 새 의존성 판정. 없는 패키지는 차단, 확인 못 함은 offline 이 아니면 차단. 갓 만든 패키지와 유명 패키지와 이름이 비슷한 패키지는 보고 */
+async function judgeDeps(found, { offline, privatePatterns = [], fetcher, now = Date.now(), popular = loadPopular() } = {}) {
   const blocking = [];
   const warnings = [];
   const list = [];
   for (const d of found) {
     list.push({ type: "new-dependency", file: d.file, message: `새 의존성(${d.eco}): ${d.name}${d.version ? " " + d.version : ""} — ${d.file}` });
     if (privatePatterns.some((p) => new RegExp(p).test(d.name))) continue;
+    for (const why of similarNames(d, popular)) {
+      warnings.push({ type: "package-similar-name", file: d.file, message: `${d.name}: ${why}. 이름 바꿔치기(Typosquatting)인지 레지스트리의 배포 주체와 내려받기 수로 확인한다` });
+    }
     if (offline) continue;
     const r = await exists(d, fetcher);
     if (r.exists === false) blocking.push({ type: "package-not-found", file: d.file, message: `레지스트리에 없는 패키지: ${d.name} (${d.eco}). 이름을 잘못 썼거나 지어낸 패키지다` });
     else if (r.exists === null) blocking.push({ type: "package-unverified", file: d.file, message: `레지스트리에 닿지 못해 ${d.name} 의 실재를 확인하지 못했다. 네트워크가 없으면 --offline 으로 다시 돌리고 사람이 확인한다` });
-    else if (r.created && now - Date.parse(r.created) < 30 * 24 * 3600 * 1000) warnings.push({ type: "package-new", file: d.file, message: `${d.name} 는 만든 지 30일이 안 된 패키지다(${r.created.slice(0, 10)}). 이름을 선점한 가짜 패키지인지 확인한다` });
+    else if (r.created && now - Date.parse(r.created) < 30 * 24 * 3600 * 1000) warnings.push({ type: "package-new", file: d.file, message: `${d.name} 는 만든 지 30일이 안 된 패키지다(${String(r.created).slice(0, 10)}). 이름을 선점한 가짜 패키지인지 확인한다` });
   }
   return { blocking, warnings, list };
+}
+
+// ─── 공급망(자동 merge 보류) ───────────────────────────
+
+/**
+ * npm 잠금 파일(package-lock.json, npm-shrinkwrap.json)의 패키지. 반환: Map(이름 → { install: 설치 스크립트 여부 }).
+ * lockfileVersion 2, 3 은 packages 의 node_modules 경로, 1 은 중첩된 dependencies 에서 읽는다. 순수 함수
+ */
+function npmLock(text) {
+  const out = new Map();
+  let j;
+  try { j = JSON.parse(text || ""); } catch { return out; }
+  const add = (name, install) => {
+    if (!name) return;
+    const prev = out.get(name);
+    out.set(name, { install: !!install || !!(prev && prev.install) });
+  };
+  if (j.packages && typeof j.packages === "object") {
+    for (const [key, v] of Object.entries(j.packages)) {
+      if (!key || !v || v.link) continue;
+      const i = key.lastIndexOf("node_modules/");
+      add(i >= 0 ? key.slice(i + "node_modules/".length) : v.name, v.hasInstallScript);
+    }
+  } else {
+    const walk = (deps) => {
+      for (const [name, v] of Object.entries(deps || {})) {
+        add(name, false);
+        if (v && v.dependencies) walk(v.dependencies);
+      }
+    };
+    walk(j.dependencies);
+  }
+  return out;
+}
+
+/** 이름@버전 꼴에서 이름. 스코프(@scope/name)의 앞 @ 는 이름에 포함한다 */
+function nameOfSpec(spec) {
+  const s = String(spec).trim().replace(/^["']|["']$/g, "").replace(/^\//, "").replace(/\(.*$/, "");
+  const at = s.indexOf("@", 1);
+  return at > 0 ? s.slice(0, at) : s;
+}
+
+/** pnpm-lock.yaml 의 packages 절. requiresBuild: true 는 설치 스크립트. 순수 함수 */
+function pnpmLock(text) {
+  const out = new Map();
+  let inPackages = false;
+  let current = null;
+  for (const line of String(text || "").split(/\r?\n/)) {
+    if (/^\S/.test(line)) {
+      inPackages = /^packages:\s*$/.test(line);
+      current = null;
+      continue;
+    }
+    if (!inPackages) continue;
+    const key = line.match(/^ {2}(\S.*):\s*$/);
+    if (key) {
+      current = nameOfSpec(key[1]);
+      if (!out.has(current)) out.set(current, { install: false });
+      continue;
+    }
+    if (current && /^ {4}requiresBuild:\s*true\s*$/.test(line)) out.get(current).install = true;
+  }
+  return out;
+}
+
+/** yarn.lock(classic, berry)의 항목 머리줄에서 이름. 순수 함수 */
+function yarnLock(text) {
+  const out = new Map();
+  for (const line of String(text || "").split(/\r?\n/)) {
+    if (!/^\S.*:\s*$/.test(line) || line.startsWith("#") || /^"?__metadata/.test(line)) continue;
+    for (const spec of line.replace(/:\s*$/, "").split(/,\s*/)) {
+      const name = nameOfSpec(spec);
+      if (name) out.set(name, { install: false });
+    }
+  }
+  return out;
+}
+
+/** [[package]] 표마다 name 을 쓰는 잠금 파일(poetry.lock, uv.lock, Cargo.lock). 순수 함수 */
+function tomlPackageLock(eco) {
+  return (text) => {
+    const out = new Map();
+    for (const chunk of String(text || "").split(/^\[\[package\]\]\s*$/m).slice(1)) {
+      const m = chunk.match(/^name\s*=\s*"([^"]+)"/m);
+      if (m) out.set(canonical(eco, m[1]), { install: false });
+    }
+    return out;
+  };
+}
+
+/** go.sum 의 모듈 경로. 순수 함수 */
+function goSum(text) {
+  const out = new Map();
+  for (const line of String(text || "").split(/\r?\n/)) {
+    const m = line.match(/^(\S+)\s+v\S+\s+h1:/);
+    if (m) out.set(m[1], { install: false });
+  }
+  return out;
+}
+
+const LOCKFILES = [
+  { re: /(^|\/)(package-lock|npm-shrinkwrap)\.json$/, eco: "npm", parse: npmLock },
+  { re: /(^|\/)pnpm-lock\.yaml$/, eco: "npm", parse: pnpmLock },
+  { re: /(^|\/)yarn\.lock$/, eco: "npm", parse: yarnLock },
+  { re: /(^|\/)(poetry|uv)\.lock$/, eco: "pypi", parse: tomlPackageLock("pypi") },
+  { re: /(^|\/)Cargo\.lock$/, eco: "cargo", parse: tomlPackageLock("cargo") },
+  { re: /(^|\/)go\.sum$/, eco: "go", parse: goSum },
+];
+
+// 의존성을 설치할 때 자동으로 실행되는 package.json 스크립트
+const INSTALL_HOOKS = ["preinstall", "install", "postinstall"];
+
+function installScripts(text) {
+  try {
+    const s = JSON.parse(text || "{}").scripts || {};
+    return Object.fromEntries(INSTALL_HOOKS.filter((k) => s[k]).map((k) => [k, String(s[k])]));
+  } catch {
+    return {};
+  }
+}
+
+/**
+ * 자동 merge 를 멈춰야 하는 변경. 반환: { blocking: [], warnings, hold }. hold 항목은 사람이 리뷰하면 merge 할 수 있는 변경이다.
+ *   - 에이전트 설정 파일 변경: 의존성 갱신 PR 에 섞여 들어오면 다음 세션에서 실행된다
+ *   - 잠금 파일에 새로 생긴 하위 의존성: 버전 갱신에 끼어든 패키지는 package.json 에 보이지 않는다
+ *   - 새 설치 스크립트: 설치만 해도 코드가 실행된다
+ * 순수 함수라 시험한다
+ */
+function judgeSupply(files, before, after) {
+  const warnings = [];
+  const hold = [];
+  for (const f of files) {
+    const kind = agentConfigKind(f.path) || (f.from && agentConfigKind(f.from));
+    if (kind) hold.push({ type: "agent-config-changed", file: f.path, message: `에이전트 설정 파일(${kind})이 바뀌었다: ${f.path}. 다음 세션의 동작이 바뀌므로 사람이 리뷰한다` });
+    if (f.status === "D" || SKIP_DIRS.test(f.path)) continue;
+    const lock = LOCKFILES.find((x) => x.re.test(f.path));
+    if (lock) {
+      const b = f.status === "A" ? new Map() : lock.parse(before(f));
+      const a = lock.parse(after(f));
+      const added = [...a.keys()].filter((n) => !b.has(n)).sort();
+      if (added.length) {
+        const shown = added.slice(0, 30).join(", ") + (added.length > 30 ? ` 외 ${added.length - 30}개` : "");
+        hold.push({ type: "lock-new-package", file: f.path, packages: added, message: `${f.path} 에 새 하위 의존성 ${added.length}개: ${shown}. 버전 갱신에 끼어든 패키지인지 사람이 확인한다` });
+      }
+      for (const [n, v] of a) {
+        if (v.install && !(b.get(n) || {}).install) hold.push({ type: "install-script-new", file: f.path, message: `${n} 에 설치 스크립트(install, postinstall 등)가 새로 생겼다(${f.path}). 설치만 해도 실행되는 코드이므로 사람이 확인한다` });
+      }
+      continue;
+    }
+    if (/(^|\/)package\.json$/.test(f.path)) {
+      const b = f.status === "A" ? {} : installScripts(before(f));
+      const a = installScripts(after(f));
+      for (const [k, v] of Object.entries(a)) {
+        if (b[k] !== v) hold.push({ type: "install-script-new", file: f.path, message: `${f.path} 의 ${k} 스크립트가 새로 생기거나 바뀌었다: ${v.slice(0, 200)}` });
+      }
+    }
+  }
+  return { blocking: [], warnings, hold };
 }
 
 // ─── 중복 코드 ─────────────────────────────────────────
@@ -494,6 +897,7 @@ function opts(argv) {
     else if (a === "--oasdiff") o.oasdiff = next();
     else if (a === "--out") o.out = next();
     else if (a === "--offline") o.offline = true;
+    else if (a === "--automerge") o.automerge = true;
     else if (a === "--json") o.json = true;
     else if (a === "--include-tests") o.includeTests = true;
     else o._ = (o._ || []).concat(a);
@@ -533,6 +937,9 @@ async function run(cmd, o, cwd = ".") {
     if (o.offline && found.length) r.warnings.push({ type: "package-unverified", file: "", message: "--offline: 새 의존성의 실재를 확인하지 않았다" });
     result.deps = r;
   }
+  if (cmd === "deps" || cmd === "supply" || cmd === "all") {
+    result.supply = judgeSupply(files, before, after);
+  }
   if (cmd === "scope" || (cmd === "all" && o.spec)) {
     const r = { blocking: [], warnings: [] };
     if (!range) r.warnings.push({ type: "scope-unknown", file: o.spec || "", message: `tech-spec 12절에서 작업 ${o.task || "?"} 의 변경 파일 범위를 찾지 못했다. 범위 확인을 건너뛴다` });
@@ -569,31 +976,37 @@ async function run(cmd, o, cwd = ".") {
   return result;
 }
 
+/** 결과 글과 차단 수, 보류 수. 보류(자동 merge 를 멈출 변경)는 평소에는 보고처럼 다루고 --automerge 에서만 종료 코드에 반영한다 */
 function report(result) {
   const lines = [];
   let blocked = 0;
-  const NAME = { tests: "시험 약화", deps: "새 의존성", scope: "작업 범위", dup: "중복 코드", contracts: "계약 호환" };
+  let held = 0;
+  const NAME = { tests: "시험 약화", deps: "새 의존성", supply: "공급망", scope: "작업 범위", dup: "중복 코드", contracts: "계약 호환" };
   for (const [k, r] of Object.entries(result)) {
-    lines.push(`[${NAME[k] || k}] 차단 ${r.blocking.length}, 보고 ${r.warnings.length}${r.list ? `, 새 의존성 ${r.list.length}` : ""}`);
+    const hold = r.hold || [];
+    lines.push(`[${NAME[k] || k}] 차단 ${r.blocking.length}${r.hold ? `, 보류 ${hold.length}` : ""}, 보고 ${r.warnings.length}${r.list ? `, 새 의존성 ${r.list.length}` : ""}`);
     for (const x of r.blocking) lines.push(`  차단: ${x.message}`);
+    for (const x of hold) lines.push(`  보류: ${x.message}`);
     for (const x of r.list || []) lines.push(`  목록: ${x.message}`);
     for (const x of r.warnings) lines.push(`  보고: ${x.message}`);
     blocked += r.blocking.length;
+    held += hold.length;
   }
-  return { text: lines.join("\n"), blocked };
+  return { text: lines.join("\n"), blocked, held };
 }
 
 module.exports = {
   isTest, judgeTests, parseAdded, taskRange, rangeTokens, inRange, globToRegex,
-  npmDeps, gradleDeps, mavenDeps, newDeps, judgeDeps, exists,
+  npmDeps, gradleDeps, mavenDeps, requirementsDeps, pyprojectDeps, goModDeps, cargoDeps, newDeps, judgeDeps, exists, registryUrl,
+  editDistance, similarNames, npmLock, pnpmLock, yarnLock, tomlPackageLock, goSum, judgeSupply,
   normalize, findDuplicates, contractKind, adrAllows, judgeContracts, run, report,
 };
 
 if (require.main === module) {
   const [cmd, ...rest] = process.argv.slice(2);
-  const COMMANDS = ["tests", "deps", "scope", "dup", "contracts", "all"];
+  const COMMANDS = ["tests", "deps", "supply", "scope", "dup", "contracts", "all"];
   if (!COMMANDS.includes(cmd)) {
-    console.error(`사용법: review-checks.js <${COMMANDS.join("|")}> [--base <ref>] [--head <ref>] [--spec <tech-spec> --task <번호>] [--offline] [--json] [--out <파일>]`);
+    console.error(`사용법: review-checks.js <${COMMANDS.join("|")}> [--base <ref>] [--head <ref>] [--spec <tech-spec> --task <번호>] [--offline] [--automerge] [--json] [--out <파일>]`);
     process.exit(2);
   }
   const o = opts(rest);
@@ -603,11 +1016,11 @@ if (require.main === module) {
   }
   run(cmd, o)
     .then((result) => {
-      const { text, blocked } = report(result);
+      const { text, blocked, held } = report(result);
       if (o.out) fs.writeFileSync(o.out, JSON.stringify(result, null, 2));
       console.log(o.json ? JSON.stringify(result, null, 2) : text);
       if (process.env.GITHUB_STEP_SUMMARY) fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, "```\n" + text + "\n```\n");
-      process.exit(blocked ? 1 : 0);
+      process.exit(blocked || (o.automerge && held) ? 1 : 0);
     })
     .catch((e) => {
       console.error(`::error::${e.message}`);

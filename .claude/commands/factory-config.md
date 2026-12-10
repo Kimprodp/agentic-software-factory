@@ -43,6 +43,8 @@ argument-hint: [변경 내용 — 예: "작업 검사 실패 상한 4회", "자�
 | `run.deny` | | 기본 금지 목록에 추가할 명령 | `run.allow` 와 같은 형식 | `/factory-run` |
 | `run.after_command` | | 커맨드마다 종료 후 실행할 명령. bash 로 실행 | 셸 명령 목록 | `/factory-run` |
 | `run.command_timeout_minutes` | | 커맨드 하나의 시간 상한 | 10~600 | `/factory-run` |
+| `run.budget_usd` | | 마일스톤 하나의 실행 비용 상한(달러). 실행 기록(`.factory/run-log.jsonl`)의 `cost_usd` 를 진행 중인 마일스톤 기준으로 누적해 상한에 이르면 실행기가 다음 커맨드를 시작하지 않고 중단하며 알림. 비용은 Claude Code 가 보고한 API 사용 금액이며, 구독 요금제로 쓰면 실제 청구와 다를 수 있음 | 0(상한 없음, 기본) 또는 양수. 정할 때 `node .claude/scripts/factory/run.js cost` 로 지난 마일스톤의 비용을 제시 | `/factory-run`(`run.js`) |
+| `run.sandbox` | | 무인 세션의 셸 명령을 Claude Code 샌드박스 안에서 실행. 무인 실행은 개발 PC 의 다른 자료와 분리된 환경(WSL2, devcontainer, 샌드박스)에서 실행하기를 권장 | `true`, `false`(기본). Linux, macOS, WSL2 에서 동작하며 네이티브 Windows 는 미지원 | `/factory-run`(`run.js`) |
 | `run.parallel` | | 동시에 실행할 슬라이스의 최대 수. 1 이면 병렬 실행 해제. 슬라이스마다 무인 세션과 테스트가 함께 실행되어 메모리와 사용량이 비례하여 증가 | 1~4 | `/factory-run parallel` |
 | `notify.desktop` | | 무인 실행이 중단되거나 종료될 때 데스크톱 알림 | `true`, `false` | `/factory-run` |
 | `notify.webhook_env` | | 웹훅 주소를 저장한 환경 변수 이름. 주소는 비밀값이므로 설정에 기재하지 않고 환경 변수로 관리 | 환경 변수 이름 | `/factory-run` |
@@ -57,7 +59,8 @@ argument-hint: [변경 내용 — 예: "작업 검사 실패 상한 4회", "자�
 | `ops.allow` | | 운영 러너의 분석, 확인, 문서 세션에 추가로 허용할 명령(스테이징 요청, 모니터링 조회) | `run.allow` 와 같은 형식 | `ops-run.js` |
 | `ops.network.restrict` | | 운영 러너에서 에이전트가 실행하는 명령의 외부 네트워크 제한 | `true`(기본), `false` | `ops-run.js`(Claude Code 샌드박스) |
 | `ops.network.allowed` | | 제한 시 추가로 허용할 주소. GitHub 는 항상 허용 | 주소 목록. 예: `[registry.npmjs.org, staging.example.com]`. 포트를 지정하면 해당 포트만 허용 | `ops-run.js` |
-| `ops.dependency_automerge` | | Dependabot 업데이트 PR 의 자동 merge | `off`(기본), `patch`(수정 버전만), `minor`(부 버전까지). 주 버전 업데이트는 항상 사람이 검토. 브랜치 보호의 필수 검사가 모두 통과해야 merge 됨 | `.github/workflows/dependabot-automerge.yml` |
+| `ops.budget_usd` | | 이슈 하나의 에이전트 실행 비용 상한(달러). 슈퍼바이저가 세션마다 비용을 이슈의 비용 댓글에 누계하고, 디스패처가 누계가 상한에 이르면 세션을 시작하지 않고 `상태: 사람 판단 필요` 로 전환. 남은 금액은 다음 세션의 상한(`--max-budget-usd`)으로 전달 | 0(상한 없음, 기본) 또는 양수 | `ops-route.js`, `ops-run.js` |
+| `ops.dependency_automerge` | | Dependabot 업데이트 PR 의 자동 merge | `off`(기본), `patch`(수정 버전만), `minor`(부 버전까지). 주 버전 업데이트는 항상 사람이 검토. 브랜치 보호의 필수 검사가 모두 통과해야 merge 됨. 에이전트 설정 파일 변경, 새 하위 의존성, 새 설치 스크립트가 있으면 공급망 검사가 보류 | `.github/workflows/dependabot-automerge.yml` |
 | `exceptions_extra` | | 수준과 관계없이 중단할 지점 | 문장 목록 | `.claude/rules/autonomy-levels.md` |
 | `code_owners` | | 워크플로(`.github/`), 에이전트 지침(`.claude/`, `CLAUDE.md`, `AGENTS.md`, `.mcp.json`), 배포 스크립트(`deploy/`)를 변경하는 PR 을 승인할 사람. `/deploy-setup` 이 `.github/CODEOWNERS` 에 기록 | GitHub `@아이디` 나 `@조직/팀` 의 목록 | `/deploy-setup` |
 | `factory_feedback_repo` | | 팩토리 결함 보고를 전송할 저장소. 결함은 항상 `.factory/factory-proposals.md` 에 누적되며, 노트북에서 `/factory-improve report` 가 사람의 확인을 받아 이 저장소에 이슈로 등록. 운영 러너는 전송하지 않음 | `owner/repo`. 예: `Kimprodp/sw-factory` | `/factory-improve report` |

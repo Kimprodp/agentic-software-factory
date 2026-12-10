@@ -130,7 +130,11 @@ function globToRegex(g) {
   return new RegExp("^" + g.replace(/[.+^${}()|[\]]/g, "\\$&").replace(/\*\*/g, "\u0000").replace(/\*/g, "[^/]*").replace(/\u0000/g, ".*").replace(/\?/g, "[^/]") + "$");
 }
 
-function shellWriteTarget(command, paths, root, startCwd) {
+/**
+ * match 를 주면 경로 목록 대신 match(프로젝트 기준 경로(소문자) 또는 null, 원래 낱말) 가 돌려준 값을 걸린 것으로 본다.
+ * 경로 목록으로 정할 수 없는 대상(폴더 아래 전체, 이름 규칙)을 같은 방식으로 보려고 쓴다(protect-config.js)
+ */
+function shellWriteTarget(command, paths, root, startCwd, match) {
   let cmd = command.replace(/\\/g, "/");
   // heredoc 본문을 지운다: <<EOF, <<'EOF', <<"EOF", <<-EOF 부터 구분자만 있는 줄까지
   cmd = cmd.replace(/<<-?\s*(['"]?)([A-Za-z_][A-Za-z0-9_]*)\1[^\n]*\n[\s\S]*?\n\s*\2\s*(?=\n|$)/g, " ");
@@ -155,6 +159,7 @@ function shellWriteTarget(command, paths, root, startCwd) {
   const hits = (word) => {
     const w = unquote(word);
     const r = resolve(word);
+    if (match) return match(r, w) || null;
     for (let i = 0; i < paths.length; i++) {
       const p = lower[i];
       if (r !== null) {

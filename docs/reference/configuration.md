@@ -25,8 +25,9 @@
 | `run.after_command` | 커맨드 종료 후 실행할 명령(bash) | 셸 명령 목록 |
 | `run.command_timeout_minutes` | 커맨드 1개의 실행 시간 상한 | 10 ~ 600 |
 | `run.parallel` | 병렬 실행할 슬라이스 수 상한. 1 이면 병렬 실행 해제 | 1 ~ 4 |
+| `run.budget_usd` | 마일스톤 하나의 실행 비용 상한(달러). 실행 기록의 비용 누적이 상한에 이르면 실행기가 다음 커맨드를 시작하지 않고 중단 | 0(상한 없음, 기본값) 또는 양수 |
 | `run.env_allow` | 무인 세션에 추가로 전달할 환경 변수 이름. 기본적으로 셸, 언어 도구, git 과 gh, 프록시, Claude 인증 변수만 전달하며 그 밖의 값(비밀값 등)은 전달하지 않음 | 이름이나 정규식 목록. 예: `["SPRING_PROFILES_ACTIVE"]` |
-| `run.sandbox` | 무인 세션의 셸 명령을 Claude Code 샌드박스 안에서 실행(홈의 클라우드 인증 파일 읽기 금지, 외부 주소 제한). Windows 는 Claude Code 샌드박스를 지원하지 않으므로 알림 후 비활성 상태로 실행 | `true`, `false`(기본) |
+| `run.sandbox` | 무인 세션의 셸 명령을 Claude Code 샌드박스 안에서 실행(홈의 클라우드 인증 파일 읽기 금지, 외부 주소 제한). Windows 는 Claude Code 샌드박스를 지원하지 않으므로 알림 후 비활성 상태로 실행. 무인 실행은 분리된 환경(WSL2, devcontainer, 샌드박스)에서 실행하기를 권장 | `true`, `false`(기본) |
 | `run.network.allowed` | `run.sandbox: true` 일 때 추가로 허용할 외부 주소. GitHub, 주요 패키지 저장소, localhost 는 항상 허용 | 주소 목록 |
 | `notify.desktop` | 무인 실행 중단, 종료 시 데스크톱 알림 | `true`, `false` |
 | `notify.webhook_env` | 웹훅 주소를 저장한 환경 변수 이름. 주소는 비밀값이므로 설정에 기록하지 않음 | 환경 변수 이름 |
@@ -42,12 +43,13 @@
 | `ops.allow` | 운영 러너의 분석, 확인, 문서 세션의 추가 허용 명령 | `run.allow` 와 같은 형식 |
 | `ops.network.restrict` | 운영 러너에서 에이전트가 실행하는 명령의 외부 네트워크 제한 | `true`(기본값), `false` |
 | `ops.network.allowed` | 제한 시 추가 허용 주소. GitHub 는 항상 허용 | 주소 목록. 예: `[registry.npmjs.org, staging.example.com]` |
-| `ops.dependency_automerge` | Dependabot 업데이트 PR 의 자동 merge 범위. 주 버전 업데이트는 항상 사람이 검토 | `off`(기본값), `patch`, `minor` |
+| `ops.budget_usd` | 이슈 하나의 에이전트 실행 비용 상한(달러). 이슈의 비용 댓글에 누계하며, 상한에 이르면 다음 세션을 시작하지 않고 「사람 판단 필요」 로 전환 | 0(상한 없음, 기본값) 또는 양수 |
+| `ops.dependency_automerge` | Dependabot 업데이트 PR 의 자동 merge 범위. 주 버전 업데이트는 항상 사람이 검토. 공급망 검사가 보류를 내면 자동 merge 하지 않음 | `off`(기본값), `patch`, `minor` |
 | `security.drift_remind_days` | 서버 설정 점검을 노트북에서 수행하는 프로젝트(`INFRA_DRIFT` 비활성, `infra/ansible/server.yml` 있음)에서, 마지막 점검(저장소 변수 `INFRA_LAST_CHECK`, `infra/ansible/check.sh` 가 기록)이 이 일수보다 오래되면 주간 보안 점검이 실행할 명령과 함께 알림 | 일수(기본값 90) |
 | `security.review_suggest_ratio`, `security.review_suggest_min_prs` | 개선 진단: 기간 내 merge 된 PR 이 `min_prs` 이상이고 그 가운데 팩토리 밖에서 생성된 PR(작성자가 봇이 아니고 팩토리 브랜치가 아님)의 비율이 `ratio` 이상이면 「AI 보안 리뷰 켜기」 개선안 | 비율(기본값 0.2), 건수(기본값 5) |
 | `security.review_suggest_security_defects` | 개선 진단: 출시 후 발견된 보안 결함 가운데 팩토리 밖 PR 에서 유입된 결함이 이 수 이상이면 「AI 보안 리뷰 켜기」 개선안 | 건수(기본값 1) |
 | `stack.packs` | 리뷰 에이전트가 로드할 스택 팩. P2-11 기술 스택 선정에서 선택하고 P2-24 에서 기재. 팩토리 묶음(`.claude/skills/stack-packs/<ID>/`)과 프로젝트 묶음(`.factory/stack-packs/<ID>/`)에서 검색하며, ID 가 같으면 프로젝트 묶음을 사용 | ID 목록. 예: `[java-spring, react-typescript]` |
-| `review.private_packages` | 리뷰 전 검사(`review-checks.js deps`)의 레지스트리 실재 확인에서 제외할 사내 패키지 | 이름 정규식 목록. 예: `["^@acme/", "^com\.acme:"]` |
+| `review.private_packages` | 리뷰 전 검사(`review-checks.js deps`)의 레지스트리 실재 확인과 이름 유사성 검사에서 제외할 사내 패키지 | 이름 정규식 목록. 예: `["^@acme/", "^com\.acme:"]` |
 | `exceptions_extra` | 자율 수준과 무관한 추가 중단 조건 | 문장 목록. 예: `["결제 모듈 변경"]` |
 | `code_owners` | 워크플로, 에이전트 지침, 배포 스크립트를 변경하는 PR 의 승인자. `.github/CODEOWNERS` 에 반영 | GitHub `@아이디` 나 `@조직/팀` 의 목록 |
 | `factory_feedback_repo` | 팩토리 결함 보고의 대상 저장소. 결함은 `.factory/factory-proposals.md` 에 수집되며, 노트북의 `/factory-improve report` 가 사람의 확인 후 이슈로 등록 | `owner/repo`. 예: `Kimprodp/sw-factory` |
@@ -113,6 +115,7 @@
 
 | 키 | 기본값 | 정의 |
 |---|---|---|
+| `enableAllProjectMcpServers` | `false` | 프로젝트 MCP 서버(`.mcp.json`)의 자동 승인 해제. 서버마다 사람이 승인하며, `.mcp.json` 변경은 PR 로 리뷰. 무인 실행은 MCP 서버를 읽지 않음(`--strict-mcp-config`) |
 | `reminders.security_audit_interval_days` | `30` | 보안 감사 권장 주기. 초과 시 경고 |
 | `reminders.cleanup_interval_days` | `45` | 기술 부채 점검 권장 주기 |
 | `reminders.security_sensitive_keywords` | 인증, 결제 관련어 | 민감 영역 감지 키워드 |

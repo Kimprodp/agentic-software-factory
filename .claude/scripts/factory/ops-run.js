@@ -18,7 +18,8 @@
  *   샌드박스가 뜨지 않으면 세션을 시작하지 않는다(failIfUnavailable). 웹 도구(WebFetch, WebSearch)는 샌드박스 밖이라 막는다.
  *   ops.network.restrict: false 면 끈다. 러너에 bubblewrap 과 socat 이 있어야 한다(워크플로가 설치).
  *
- * 남기는 것: .factory/ops-out/session.json(세션 결과). 워크플로가 실행 결과물로 올린다.
+ * 비용 상한: 이슈 처리 워크플로가 FACTORY_BUDGET_USD(이슈당 상한 ops.budget_usd 의 남은 금액)를 넘기면 세션 상한(--max-budget-usd)으로 쓴다.
+ * 남기는 것: .factory/ops-out/session.json(세션 결과, 비용 포함). 워크플로가 실행 결과물로 올린다. 슈퍼바이저가 비용을 이슈에 누계한다.
  * 종료 코드: 세션이 오류 없이 끝나면 0.
  *
  * 규칙: 외부 의존성 없음. 권한 확인을 끄지 않는다.
@@ -111,6 +112,14 @@ const READ_DENY = ["Bash(gh:*)", "Bash(git push:*)", "Bash(printenv:*)", "Bash(e
 
 // 바깥 사람이 쓴 이슈의 수정 PR 이 바꾸면 자동 merge 하지 않는 경로. 워크플로, 에이전트 설정, 배포 스크립트다
 const PROTECTED_PATHS = [/^\.github\//, /^\.claude\//, /(^|\/)CLAUDE\.md$/, /(^|\/)AGENTS\.md$/, /(^|\/)\.mcp\.json$/, /^deploy\//];
+
+/**
+ * 무인 세션이 고칠 수 있는 에이전트 설정 파일(설정 보호 훅 protect-config.js 에 넘긴다). 문서 세션의 개선 반영(/factory-improve)은
+ * AGENTS.md 를 고치며, 결과는 PR 로 사람이 검토한다(보호 경로라 러너가 merge 하지 않는다). 그 밖의 역할과 파일은 허용하지 않는다. 순수 함수
+ */
+function configEditAllow(role) {
+  return role === "doc" ? ["AGENTS.md"] : [];
+}
 
 const NETWORK_BASE = ["github.com", "api.github.com", "codeload.github.com", "objects.githubusercontent.com", "uploads.github.com"];
 
@@ -268,6 +277,12 @@ function prompt(role, command) {
   return `${command}\n\n${common}\n${roleNote}`;
 }
 
+/** 세션 비용 상한. 워크플로가 넘긴 FACTORY_BUDGET_USD(이슈당 상한의 남은 금액). 없거나 숫자가 아니면 0(상한 없음). 순수 함수 */
+function budgetLeft(env = process.env) {
+  const v = Number(env.FACTORY_BUDGET_USD);
+  return Number.isFinite(v) && v > 0 ? v : 0;
+}
+
 /** 러너에서 Claude 인증 비밀값이 없는지. 노트북 실행(GITHUB_ACTIONS 없음)은 로그인 상태를 쓰므로 보지 않는다. 순수 함수 */
 function authMissing(env = process.env) {
   return env.GITHUB_ACTIONS === "true" && !env.CLAUDE_CODE_OAUTH_TOKEN && !env.ANTHROPIC_API_KEY;
@@ -323,11 +338,12 @@ function main(argv) {
   }
   const { allow, deny } = toolLists(role, config);
   const sandbox = sandboxSettings(config);
-  const args = ["-p", "--output-format", "json", "--permission-mode", "default", ...(sandbox ? ["--settings", JSON.stringify(sandbox)] : []), "--allowedTools", ...allow, "--disallowedTools", ...deny];
+  // 이슈당 실행 비용 상한(ops.budget_usd)의 남은 금액. 디스패처(ops-route.js route)가 budget_left 로 내고 워크플로가 넘긴다
+  const args = run.sessionArgs({ allow, deny, sandbox, maxBudgetUsd: budgetLeft() });
   return new Promise((resolve) => {
     const child = spawn("claude", args, {
       cwd: dir,
-      env: { ...run.childEnv(dir, config), FACTORY_UNATTENDED: "1", FACTORY_ALLOW: JSON.stringify(allow), CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1" },
+      env: { ...run.childEnv(dir, config), FACTORY_UNATTENDED: "1", FACTORY_ALLOW: JSON.stringify(allow), FACTORY_CONFIG_EDIT_ALLOW: JSON.stringify(configEditAllow(role)), CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1" },
       stdio: ["pipe", "pipe", "inherit"],
     });
     let out = "";
@@ -356,4 +372,4 @@ if (require.main === module) {
   main(process.argv.slice(2)).then((c) => process.exit(c));
 }
 
-module.exports = { toolLists, sandboxSettings, NETWORK_BASE, fixLevel, checkFixLevels, prompt, protectedChanges, mergeDecision, FIX_SCRIPTS, READ_ALLOW, READ_DENY, DOC_ALLOW, FIX_ALLOW, FIX_DENY, RELEASE_ALLOW, OUT_DIR, freePlan, authMissing, authMissingResult };
+module.exports = { toolLists, sandboxSettings, configEditAllow, budgetLeft, NETWORK_BASE, fixLevel, checkFixLevels, prompt, protectedChanges, mergeDecision, FIX_SCRIPTS, READ_ALLOW, READ_DENY, DOC_ALLOW, FIX_ALLOW, FIX_DENY, RELEASE_ALLOW, OUT_DIR, freePlan, authMissing, authMissingResult };

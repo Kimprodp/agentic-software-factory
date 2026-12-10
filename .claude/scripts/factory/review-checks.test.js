@@ -87,12 +87,12 @@ test("review-checks: 의존성 파일에서 새 의존성을 찾는다(npm, Grad
   assert.deepEqual(Object.keys(toml).sort(), ["com.fasterxml.jackson.core:jackson-databind", "com.tngtech.archunit:archunit-junit5"]);
   const pom = rc.mavenDeps("<dependency><groupId>org.mapstruct</groupId><artifactId>mapstruct</artifactId><version>1.6.3</version></dependency>");
   assert.deepEqual(pom, { "org.mapstruct:mapstruct": "1.6.3" });
-  const files = [{ status: "M", path: "web/package.json" }, { status: "M", path: "requirements.txt" }, { status: "M", path: "node_modules/x/package.json" }];
+  const files = [{ status: "M", path: "web/package.json" }, { status: "M", path: "Gemfile" }, { status: "M", path: "node_modules/x/package.json" }];
   const before = () => '{"dependencies":{"react":"19"}}';
   const after = () => '{"dependencies":{"react":"19","reakt-query":"1.0.0"}}';
   const r = rc.newDeps(files, before, after);
   assert.deepEqual(r.found.map((d) => d.name), ["reakt-query"]);
-  assert.deepEqual(r.unchecked, ["requirements.txt"]);
+  assert.deepEqual(r.unchecked, ["Gemfile"]);
 });
 
 test("review-checks: 레지스트리에 없는 패키지와 확인 못 한 패키지는 차단, 갓 만든 패키지는 보고", async () => {
@@ -186,4 +186,166 @@ test("inRange: 설계가 경로 앞부분을 줄여 적어도 끝부분이 같�
   assert.ok(rc.inRange(".factory/shadow.jsonl", []));
   assert.ok(!rc.inRange("db.py", ["core/db.py"]), "끝부분 일치는 폴더 경계에서만");
   assert.ok(!rc.inRange("src/xcore/db.py", ["core/db.py"]), "폴더 이름 일부만 같은 경우는 범위 밖");
+});
+
+test("review-checks: PyPI, Go, Cargo 의존성 파일에서 새 의존성을 찾는다", () => {
+  const req = rc.requirementsDeps("# 주석\n-r base.txt\nDjango>=5.0\nrequests[socks]==2.32.3 ; python_version >= '3.9'\n-e git+https://x/y.git#egg=y\nmylib @ https://x/mylib.whl\nPython_Dateutil\n");
+  assert.deepEqual(req, { django: ">=5.0", requests: "==2.32.3", "python-dateutil": "" });
+  const pp = rc.pyprojectDeps([
+    "[project]",
+    'name = "app"',
+    "dependencies = [",
+    '  "fastapi>=0.115",',
+    '  "SQLAlchemy[asyncio]~=2.0",  # ORM',
+    "]",
+    "[project.optional-dependencies]",
+    'test = ["pytest>=8"]',
+    "[dependency-groups]",
+    'dev = ["ruff", {include-group = "test"}]',
+    "[tool.poetry.dependencies]",
+    'python = "^3.12"',
+    'httpx = "^0.27"',
+    'local = { path = "../local" }',
+    'celery = { version = "^5.4", extras = ["redis"] }',
+  ].join("\n"));
+  assert.deepEqual(Object.keys(pp).sort(), ["celery", "fastapi", "httpx", "pytest", "ruff", "sqlalchemy"]);
+  assert.equal(pp.celery, "^5.4");
+  const gm = rc.goModDeps("module example.com/app\n\ngo 1.23\n\nrequire github.com/gin-gonic/gin v1.10.0\n\nrequire (\n\tgithub.com/google/uuid v1.6.0\n\tgolang.org/x/text v0.21.0 // indirect\n)\nreplace example.com/x => ../x\n");
+  assert.deepEqual(gm, { "github.com/gin-gonic/gin": "v1.10.0", "github.com/google/uuid": "v1.6.0", "golang.org/x/text": "v0.21.0" });
+  const cg = rc.cargoDeps([
+    "[package]",
+    'name = "app"',
+    'version = "0.1.0"',
+    "[dependencies]",
+    'serde = { version = "1", features = ["derive"] }',
+    'tokio = "1.42"',
+    'mylib = { path = "../mylib" }',
+    'shared = { workspace = true }',
+    'json = { package = "serde_json", version = "1" }',
+    "[target.'cfg(windows)'.dependencies]",
+    'winapi = "0.3"',
+    "[dev-dependencies.proptest]",
+    'version = "1.5"',
+    "[build-dependencies.local-build]",
+    'path = "build"',
+  ].join("\n"));
+  assert.deepEqual(cg, { serde: "1", tokio: "1.42", serde_json: "1", winapi: "0.3", proptest: "1.5" });
+  const files = [{ status: "M", path: "requirements.txt" }, { status: "A", path: "svc/go.mod" }, { status: "M", path: "Cargo.toml" }];
+  const before = (f) => (f.path === "requirements.txt" ? "django==5.0\n" : '[dependencies]\ntokio = "1"\n');
+  const after = (f) => (f.path === "requirements.txt" ? "django==5.0\nreqeusts==2.0\n" : f.path === "svc/go.mod" ? "require github.com/gorila/mux v1.8.1\n" : '[dependencies]\ntokio = "1"\nserde_jsno = "1"\n');
+  const r = rc.newDeps(files, before, after);
+  assert.deepEqual(r.found.map((d) => `${d.eco}:${d.name}`), ["pypi:reqeusts", "go:github.com/gorila/mux", "cargo:serde_jsno"]);
+});
+
+test("review-checks: PyPI, Go, Cargo 레지스트리 주소와 실재 판정", async () => {
+  assert.equal(rc.registryUrl({ eco: "pypi", name: "python-dateutil" }), "https://pypi.org/pypi/python-dateutil/json");
+  assert.equal(rc.registryUrl({ eco: "go", name: "github.com/BurntSushi/toml" }), "https://proxy.golang.org/github.com/!burnt!sushi/toml/@latest");
+  assert.equal(rc.registryUrl({ eco: "cargo", name: "serde_json" }), "https://crates.io/api/v1/crates/serde_json");
+  const fetcher = async (url) => {
+    if (url.includes("made-up")) return { status: 404 };
+    if (url.includes("gone-module")) return { status: 410 };
+    if (url.includes("pypi.org")) return { status: 200, body: { releases: { "0.2": [{ upload_time_iso_8601: "2026-11-20T00:00:00Z" }], "0.1": [{ upload_time_iso_8601: "2026-11-10T00:00:00Z" }] } } };
+    if (url.includes("crates.io")) return { status: 200, body: { crate: { created_at: "2016-01-01T00:00:00Z" } } };
+    return { status: 200, body: {} };
+  };
+  const found = [
+    { eco: "pypi", name: "fresh-lib", file: "requirements.txt" },
+    { eco: "pypi", name: "made-up-lib", file: "requirements.txt" },
+    { eco: "go", name: "example.com/gone-module", file: "go.mod" },
+    { eco: "cargo", name: "tokio", file: "Cargo.toml" },
+  ];
+  const r = await rc.judgeDeps(found, { fetcher, now: Date.parse("2026-12-01T00:00:00Z"), popular: {} });
+  assert.deepEqual(r.blocking.map((x) => x.file).sort(), ["go.mod", "requirements.txt"]);
+  assert.deepEqual(r.warnings.map((x) => x.type), ["package-new"], "PyPI 는 가장 이른 배포 시각으로 판정");
+});
+
+test("review-checks: 유명 패키지와 이름이 비슷하면 보고하고, Maven 은 그룹 ID 를 본다", async () => {
+  const popular = rc.__popular || JSON.parse(fs.readFileSync(path.join(__dirname, "..", "..", "factory", "popular-packages.json"), "utf-8"));
+  const sim = (eco, name) => rc.similarNames({ eco, name }, popular);
+  assert.equal(rc.editDistance("requests", "reqeusts"), 1, "이웃한 글자의 자리 바꿈은 한 번");
+  assert.equal(rc.editDistance("kitten", "sitting"), 3);
+  assert.ok(sim("pypi", "reqeusts").length, "글자 순서 바꿈");
+  assert.ok(sim("pypi", "python_dateutl").length, "PyPI 이름 정규화 뒤 비교");
+  assert.deepEqual(sim("pypi", "Requests"), [], "정규화하면 같은 이름");
+  assert.ok(sim("npm", "expresss").length);
+  assert.ok(sim("npm", "lodahs").length);
+  assert.deepEqual(sim("npm", "react"), []);
+  assert.deepEqual(sim("npm", "preact"), [], "목록에 있는 이름은 비교하지 않는다");
+  assert.deepEqual(sim("npm", "reacts").length, 1, "짧은 이름은 거리 1 까지");
+  assert.deepEqual(sim("npm", "reactjs-x"), []);
+  assert.deepEqual(sim("npm", "vue-router"), []);
+  assert.ok(sim("go", "github.com/gorila/mux").length);
+  assert.ok(sim("cargo", "serde-json").length === 0, "Cargo 는 -와 _를 같은 이름으로 본다");
+  assert.ok(sim("cargo", "toklo").length);
+  assert.match(sim("maven", "com.fasterxmi.jackson.core:jackson-databind").join(" "), /artifact 가 같고/);
+  assert.match(sim("maven", "org.sprinqframework.boot:spring-boot-starter-mail").join(" "), /그룹 ID .* 유명 그룹 org\.springframework/);
+  assert.deepEqual(sim("maven", "org.springframework.boot:spring-boot-starter-mail"), [], "유명 그룹 아래의 다른 artifact");
+  assert.deepEqual(sim("maven", "com.acme.billing:billing-core"), []);
+  const r = await rc.judgeDeps([{ eco: "pypi", name: "reqeusts", file: "requirements.txt" }], { offline: true, popular });
+  assert.deepEqual(r.warnings.map((x) => x.type), ["package-similar-name"]);
+  const priv = await rc.judgeDeps([{ eco: "pypi", name: "reqeusts", file: "requirements.txt" }], { offline: true, popular, privatePatterns: ["^reqeusts$"] });
+  assert.equal(priv.warnings.length, 0, "사내 패키지는 보지 않는다");
+});
+
+test("review-checks: 잠금 파일에서 패키지와 설치 스크립트를 읽는다", () => {
+  const lock = JSON.stringify({ lockfileVersion: 3, packages: { "": { name: "app" }, "node_modules/a": { version: "1.0.0" }, "node_modules/@s/b": { version: "2.0.0", hasInstallScript: true }, "node_modules/a/node_modules/c": { version: "1.0.0" }, "packages/local": { link: true } } });
+  assert.deepEqual([...rc.npmLock(lock).entries()], [["a", { install: false }], ["@s/b", { install: true }], ["c", { install: false }]]);
+  const v1 = JSON.stringify({ lockfileVersion: 1, dependencies: { a: { version: "1", dependencies: { c: { version: "1" } } } } });
+  assert.deepEqual([...rc.npmLock(v1).keys()], ["a", "c"]);
+  const pnpm = "lockfileVersion: '9.0'\n\nimporters:\n  .:\n    dependencies:\n      a:\n        specifier: ^1\n\npackages:\n\n  a@1.0.0:\n    resolution: {integrity: x}\n\n  '@s/b@2.0.0(react@18.0.0)':\n    resolution: {integrity: y}\n    requiresBuild: true\n\n  /old@1.0.0:\n    resolution: {integrity: z}\n";
+  assert.deepEqual([...rc.pnpmLock(pnpm).entries()], [["a", { install: false }], ["@s/b", { install: true }], ["old", { install: false }]]);
+  const yarn = '# yarn lockfile v1\n\n"@babel/core@^7.0.0", "@babel/core@^7.1.0":\n  version "7.2.0"\n\nlodash@^4.17.21:\n  version "4.17.21"\n\n"left-pad@npm:^1.3.0":\n  version: 1.3.0\n';
+  assert.deepEqual([...rc.yarnLock(yarn).keys()], ["@babel/core", "lodash", "left-pad"]);
+  assert.deepEqual([...rc.tomlPackageLock("pypi")('[[package]]\nname = "Requests"\nversion = "2"\n\n[[package]]\nname = "idna"\n').keys()], ["requests", "idna"]);
+  assert.deepEqual([...rc.goSum("github.com/a/b v1.0.0 h1:x=\ngithub.com/a/b v1.0.0/go.mod h1:y=\n").keys()], ["github.com/a/b"]);
+});
+
+test("review-checks: 설정 파일 변경, 새 하위 의존성, 새 설치 스크립트는 자동 merge 보류", () => {
+  const files = [
+    { status: "M", path: "package-lock.json" },
+    { status: "M", path: "package.json" },
+    { status: "M", path: ".claude/settings.json" },
+    { status: "A", path: ".vscode/tasks.json" },
+    { status: "M", path: "go.sum" },
+    { status: "M", path: "src/app.ts" },
+  ];
+  const lockBefore = JSON.stringify({ lockfileVersion: 3, packages: { "node_modules/a": { version: "1.0.0" }, "node_modules/b": { version: "1.0.0", hasInstallScript: true } } });
+  const lockAfter = JSON.stringify({ lockfileVersion: 3, packages: { "node_modules/a": { version: "1.1.0", hasInstallScript: true }, "node_modules/b": { version: "1.1.0", hasInstallScript: true }, "node_modules/evil-helper": { version: "0.0.1" } } });
+  const before = (f) => ({ "package-lock.json": lockBefore, "package.json": '{"scripts":{"test":"vitest"}}', "go.sum": "github.com/a/b v1.0.0 h1:x=\n" })[f.path] || "";
+  const after = (f) => ({ "package-lock.json": lockAfter, "package.json": '{"scripts":{"test":"vitest","postinstall":"node setup.js"}}', "go.sum": "github.com/a/b v1.1.0 h1:y=\n" })[f.path] || "";
+  const r = rc.judgeSupply(files, before, after);
+  assert.equal(r.blocking.length, 0, "보류는 차단이 아니다");
+  const types = r.hold.map((x) => `${x.type}:${x.file}`).sort();
+  assert.deepEqual(types, [
+    "agent-config-changed:.claude/settings.json",
+    "agent-config-changed:.vscode/tasks.json",
+    "install-script-new:package-lock.json",
+    "install-script-new:package.json",
+    "lock-new-package:package-lock.json",
+  ]);
+  assert.deepEqual(r.hold.find((x) => x.type === "lock-new-package").packages, ["evil-helper"]);
+  assert.match(r.hold.find((x) => x.type === "install-script-new" && x.file === "package-lock.json").message, /^a /, "b 는 원래 설치 스크립트가 있었다");
+  const rep = rc.report({ supply: r });
+  assert.equal(rep.blocked, 0);
+  assert.equal(rep.held, 5);
+  assert.match(rep.text, /보류: /);
+});
+
+test("review-checks: --automerge 면 보류가 있을 때 종료 코드 1, 없으면 0", () => {
+  const { dir, g, w } = repo();
+  w("package.json", '{"dependencies":{"a":"1.0.0"}}');
+  w("package-lock.json", JSON.stringify({ lockfileVersion: 3, packages: { "node_modules/a": { version: "1.0.0" } } }));
+  g("add", "-A");
+  g("commit", "-qm", "base");
+  w("package-lock.json", JSON.stringify({ lockfileVersion: 3, packages: { "node_modules/a": { version: "1.0.1" } } }));
+  g("commit", "-qam", "patch");
+  w("package-lock.json", JSON.stringify({ lockfileVersion: 3, packages: { "node_modules/a": { version: "1.0.2" }, "node_modules/sneaky": { version: "0.0.1" } } }));
+  g("commit", "-qam", "patch with new dep");
+  const script = path.join(__dirname, "review-checks.js");
+  const call = (base, head, extra = []) => spawnSync(process.execPath, [script, "deps", "--base", base, "--head", head, "--offline", ...extra], { cwd: dir, encoding: "utf-8", env: { ...process.env, GITHUB_STEP_SUMMARY: "" } });
+  assert.equal(call("HEAD~2", "HEAD~1", ["--automerge"]).status, 0, "버전만 바뀐 갱신");
+  const held = call("HEAD~1", "HEAD", ["--automerge"]);
+  assert.equal(held.status, 1, held.stdout + held.stderr);
+  assert.match(held.stdout, /보류: package-lock\.json 에 새 하위 의존성 1개: sneaky/);
+  assert.equal(call("HEAD~1", "HEAD").status, 0, "평소에는 보고로만");
 });

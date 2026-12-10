@@ -51,11 +51,13 @@ node .claude/scripts/factory/catalog.js rules verify                            
 |---|---|---|
 | `tests` | 시험 파일 삭제, 새로 추가된 건너뛰기와 단독 실행 표시(`@Disabled`, `it.skip`, `xit`, `.only`, `@pytest.mark.skip` 등) | 차단. 해당 줄에 `review-checks: allow-skip <이유>` 가 있으면 보고 |
 | | 단언 수, 시험 수 감소. 작업 파일 범위 밖의 기존 시험 수정 | 보고 |
-| `deps` | 의존성 파일(package.json, Gradle, pom.xml)에 새로 추가된 패키지와 레지스트리(npm, Maven Central) 실재 여부 | 존재하지 않는 패키지와 확인 불가는 차단(`--offline` 이면 보고). 생성 후 30일 미만의 npm 패키지는 보고. 사내 패키지는 `review.private_packages` 로 제외 |
+| `deps` | 의존성 파일(package.json, Gradle, pom.xml, requirements*.txt, pyproject.toml, go.mod, Cargo.toml)에 새로 추가된 패키지와 레지스트리(npm, Maven Central, PyPI, Go 모듈 프록시, crates.io) 실재 여부 | 존재하지 않는 패키지와 확인 불가는 차단(`--offline` 이면 보고). 생성 후 30일 미만의 패키지(npm, PyPI, crates.io)는 보고. 사내 패키지는 `review.private_packages` 로 제외 |
+| | 유명 패키지(`.claude/factory/popular-packages.json`)와 이름이 비슷한 패키지(편집 거리 1~2. 이름 바꿔치기, Typosquatting 의심), 유명 artifact 를 비슷한 그룹 ID 로 배포한 Maven 패키지, 유명 그룹 ID 접두사와 비슷한 그룹 | 보고 |
+| `supply` | 에이전트 설정 파일(`.claude/settings*.json`, `.claude/hooks/`, `.mcp.json`, `CLAUDE.md`, `AGENTS.md`, `.vscode/`, `.cursor/`) 변경, 잠금 파일(package-lock.json, pnpm-lock.yaml, yarn.lock, poetry.lock, uv.lock, Cargo.lock, go.sum)에 새로 생긴 하위 의존성, 새 설치 스크립트(잠금 파일의 설치 스크립트 표시, package.json 의 preinstall, install, postinstall) | 보류. 평소에는 보고로 다루며, `--automerge` 이면 종료 코드 1 로 자동 merge 를 중단(`dependabot-automerge.yml`). `deps` 와 `all` 이 함께 실행 |
 | `scope` | 변경 파일과 tech-spec 12절 「변경 파일 범위」의 비교 | 보고 |
 | `dup` | 변경된 줄 중 저장소의 다른 위치와 동일한 코드 블록(정규화 후 8줄 이상) | 보고 |
 | `contracts` | 변경된 OpenAPI 계약의 하위 호환성(oasdiff) | 호환성 위반은 차단. 같은 변경에 해당 계약 파일 이름을 기재한 ADR 이 있으면 보고. AsyncAPI 는 보고 |
-| `all` | `tests`, `deps`, `dup`(그리고 `--spec` 이 있으면 `scope`) | |
+| `all` | `tests`, `deps`, `supply`, `dup`(그리고 `--spec` 이 있으면 `scope`) | |
 
 ```bash
 node .claude/scripts/factory/review-checks.js all --spec .draft/slices/<슬라이스>/tech-spec.md --task 2   # 작업 마감(작업 트리 대 HEAD)
@@ -63,7 +65,7 @@ node .claude/scripts/factory/review-checks.js all --base main --json            
 node .claude/scripts/factory/review-checks.js contracts --base <기준> --head <커밋> --oasdiff <실행 파일>  # CI 의 contracts job
 ```
 
-종료 코드는 0 통과(보고만 있는 경우 포함), 1 차단, 2 사용법이나 git 오류다.
+종료 코드는 0 통과(보고와 보류만 있는 경우 포함), 1 차단(`--automerge` 이면 보류 포함), 2 사용법이나 git 오류다.
 
 ## 팩토리 모델
 
@@ -79,7 +81,7 @@ node .claude/scripts/factory/review-checks.js contracts --base <기준> --head <
 
 | 스크립트 | 역할 |
 |---|---|
-| `factory/run.js` | `/factory-run` 실행기. 커맨드마다 무인 세션을 실행해 연속 호출 |
+| `factory/run.js` | `/factory-run` 실행기. 커맨드마다 무인 세션을 실행해 연속 호출. 실행 비용이 `run.budget_usd` 에 이르면 중단. `cost` 는 실행 기록의 비용을 기간과 마일스톤별 총액, 비싼 커맨드와 실행으로 집계(`--since`, `--until`, `--milestone`, `--top`, `--json`) |
 | `factory/parallel.js` | 병렬 실행 조정자. 슬라이스별 worktree 관리와 merge 수행 |
 | `factory/state.js` | 진행 상태(`.factory/run-state.json`) 조회와 변경. `show`, `set`, `stop`, `pause`, `resume` |
 | `factory/shadow.js` | 섀도 기록의 단계별 일치율 집계. `ready --step <단계>` 로 A2 상향 근거 확인 |

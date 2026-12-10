@@ -6,7 +6,10 @@
 # 주 버전 업데이트(1.x → 2.0)는 호환을 깰 수 있어 늘 사람이 본다.
 # merge 는 GitHub 자동 merge(--auto)로 건다. 저장소의 브랜치 보호에 필수 검사(CI)가 있어야 걸리고,
 # 필수 검사가 모두 통과해야 실제로 merge 된다. 브랜치 보호가 없으면 자동 merge 를 걸 수 없어 아무것도 하지 않는다.
-# 에이전트 세션을 띄우지 않는다. 판정은 Dependabot 이 준 업데이트 종류와 설정 값으로만 한다.
+# 에이전트 세션을 띄우지 않는다. 판정은 Dependabot 이 준 업데이트 종류, 설정 값, 리뷰 전 검사의 공급망 검사(review-checks.js deps --automerge)로만 한다.
+# 공급망 검사가 보류를 내면 자동 merge 를 걸지 않고 PR 에 이유를 댓글로 남긴다. 사람이 리뷰하고 merge 한다.
+#   보류: 에이전트 설정 파일(.claude/settings*.json, .claude/hooks/, .mcp.json, CLAUDE.md, AGENTS.md, .vscode/, .cursor/) 변경,
+#         잠금 파일에 새로 생긴 하위 의존성, 새 설치 스크립트(install, postinstall 등). 차단(레지스트리에 없는 패키지 등)도 보류로 다룬다
 # 자동 merge 는 팩토리 GitHub App 의 토큰으로 건다. 기본 토큰(GITHUB_TOKEN)으로 건 merge 는 다른 워크플로(CI 의 merge 시점 실행,
 # 개발 환경 배포)를 시작하지 않기 때문이다. Dependabot 이 연 PR 의 워크플로는 저장소 비밀값이 아니라 Dependabot 비밀값을 읽으므로
 # FACTORY_APP_ID 와 FACTORY_APP_PRIVATE_KEY 를 Dependabot 비밀값에도 등록한다(gh secret set <이름> --app dependabot. 팩토리 저장소의 운영 준비 안내서 3절).
@@ -26,13 +29,16 @@ jobs:
   automerge:
     if: github.event.pull_request.user.login == 'dependabot[bot]'
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+          # 공급망 검사가 기준 커밋과 PR 커밋의 파일을 비교한다
+          fetch-depth: 0
           sparse-checkout: |
             .claude/scripts
+            .claude/factory
             .factory
       - id: meta
         uses: dependabot/fetch-metadata@21025c705c08248db411dc16f3619e6b5f9ea21a # v2.5.0
@@ -46,22 +52,56 @@ jobs:
             try { v = (require('./.claude/scripts/factory/yaml-lite').parse(fs.readFileSync('.factory/config.yaml', 'utf-8')).ops || {}).dependency_automerge || 'off'; } catch {}
             console.log(String(v));
           ")"
+          eligible=false
+          if [ "$level" = "patch" ] && [ "$UPDATE_TYPE" = "version-update:semver-patch" ]; then eligible=true; fi
+          if [ "$level" = "minor" ] && { [ "$UPDATE_TYPE" = "version-update:semver-patch" ] || [ "$UPDATE_TYPE" = "version-update:semver-minor" ]; }; then eligible=true; fi
           echo "level=$level" >> "$GITHUB_OUTPUT"
-          echo "설정: $level, 업데이트 종류: $UPDATE_TYPE"
+          echo "eligible=$eligible" >> "$GITHUB_OUTPUT"
+          echo "설정: $level, 업데이트 종류: $UPDATE_TYPE, 자동 merge 대상: $eligible"
+      - id: supply
+        name: 공급망 검사
+        if: steps.level.outputs.eligible == 'true'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set +e
+          node .claude/scripts/factory/review-checks.js deps --base "$BASE_SHA" --head "$HEAD_SHA" --automerge > "$RUNNER_TEMP/supply.txt" 2>&1
+          code=$?
+          set -e
+          cat "$RUNNER_TEMP/supply.txt"
+          if [ "$code" -eq 0 ]; then
+            echo "hold=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "hold=true" >> "$GITHUB_OUTPUT"
+            echo "::warning::공급망 검사가 보류를 냈다. 자동 merge 를 걸지 않는다"
+          fi
       - id: app
-        if: >-
-          (steps.level.outputs.level == 'patch' && steps.meta.outputs.update-type == 'version-update:semver-patch') ||
-          (steps.level.outputs.level == 'minor' && (steps.meta.outputs.update-type == 'version-update:semver-patch' || steps.meta.outputs.update-type == 'version-update:semver-minor'))
+        if: steps.level.outputs.eligible == 'true'
         uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2.2.2
         with:
           app-id: ${{ secrets.FACTORY_APP_ID }}
           private-key: ${{ secrets.FACTORY_APP_PRIVATE_KEY }}
           permission-contents: write
           permission-pull-requests: write
+      - name: 보류 사유 댓글
+        if: steps.level.outputs.eligible == 'true' && steps.supply.outputs.hold == 'true'
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          PR_URL: ${{ github.event.pull_request.html_url }}
+        run: |
+          {
+            echo "공급망 검사가 보류를 내어 자동 merge 를 걸지 않았다. 아래 항목을 확인한 뒤 사람이 merge 한다."
+            echo
+            echo '```'
+            cat "$RUNNER_TEMP/supply.txt"
+            echo '```'
+          } > "$RUNNER_TEMP/comment.md"
+          gh pr comment "$PR_URL" --body-file "$RUNNER_TEMP/comment.md"
+          # 앞선 커밋에서 건 자동 merge 가 남아 있으면 해제한다(Dependabot 이 PR 을 다시 만든 경우)
+          gh pr merge --disable-auto "$PR_URL" || true
       - name: 자동 merge 걸기
-        if: >-
-          (steps.level.outputs.level == 'patch' && steps.meta.outputs.update-type == 'version-update:semver-patch') ||
-          (steps.level.outputs.level == 'minor' && (steps.meta.outputs.update-type == 'version-update:semver-patch' || steps.meta.outputs.update-type == 'version-update:semver-minor'))
+        if: steps.level.outputs.eligible == 'true' && steps.supply.outputs.hold == 'false'
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
           PR_URL: ${{ github.event.pull_request.html_url }}

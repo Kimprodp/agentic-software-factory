@@ -1,0 +1,38 @@
+{
+  "_": "리뷰 전 검사(review-checks.js)의 이름 유사성 검사가 비교하는 유명 패키지. 새 의존성의 이름이 목록의 이름과 편집 거리 1~2 로 다르면 이름 바꿔치기(Typosquatting) 의심으로 보고한다. maven 은 group:artifact, maven_groups 는 그룹 ID 접두사다. 공격에 자주 쓰이는 이름부터 작게 두며, 프로젝트가 쓰는 주요 패키지를 더할 때는 팩토리 저장소에 반영한다",
+  "npm": [
+    "react", "react-dom", "preact", "next", "vue", "express", "axios", "lodash", "typescript", "webpack", "vite",
+    "eslint", "prettier", "jest", "vitest", "chalk", "commander", "dotenv", "cors", "jsonwebtoken", "bcrypt",
+    "mongoose", "sequelize", "prisma", "zod", "redux", "rxjs", "tailwindcss", "moment", "dayjs", "uuid",
+    "node-fetch", "cross-env", "nodemon", "socket.io", "electron", "puppeteer", "playwright", "colors", "yargs", "debug"
+  ],
+  "pypi": [
+    "requests", "numpy", "pandas", "django", "flask", "fastapi", "pydantic", "sqlalchemy", "pytest", "boto3",
+    "urllib3", "setuptools", "scipy", "matplotlib", "pillow", "cryptography", "pyyaml", "jinja2", "celery", "redis",
+    "uvicorn", "httpx", "aiohttp", "beautifulsoup4", "scikit-learn", "torch", "tensorflow", "openai", "anthropic", "psycopg2",
+    "python-dateutil", "colorama", "selenium", "openpyxl", "paramiko", "pymysql", "gunicorn", "alembic", "click", "rich"
+  ],
+  "go": [
+    "github.com/gin-gonic/gin", "github.com/gorilla/mux", "github.com/stretchr/testify", "github.com/spf13/cobra", "github.com/spf13/viper",
+    "github.com/sirupsen/logrus", "go.uber.org/zap", "gorm.io/gorm", "github.com/go-sql-driver/mysql", "github.com/lib/pq",
+    "github.com/jackc/pgx/v5", "github.com/redis/go-redis/v9", "google.golang.org/grpc", "github.com/golang-jwt/jwt/v5", "github.com/labstack/echo/v4",
+    "github.com/gofiber/fiber/v2", "github.com/google/uuid", "golang.org/x/crypto", "github.com/prometheus/client_golang", "github.com/aws/aws-sdk-go-v2"
+  ],
+  "cargo": [
+    "serde", "serde_json", "tokio", "rand", "clap", "anyhow", "thiserror", "reqwest", "log", "regex",
+    "chrono", "futures", "hyper", "axum", "tracing", "syn", "quote", "proc-macro2", "once_cell", "itertools",
+    "bytes", "uuid", "sqlx", "diesel", "actix-web", "base64", "env_logger", "rustls", "openssl", "time"
+  ],
+  "maven": [
+    "org.springframework.boot:spring-boot-starter-web", "org.springframework.boot:spring-boot-starter-data-jpa", "org.springframework.boot:spring-boot-starter-security", "org.springframework.boot:spring-boot-starter-test",
+    "com.fasterxml.jackson.core:jackson-databind", "com.google.guava:guava", "org.apache.commons:commons-lang3", "org.projectlombok:lombok",
+    "junit:junit", "org.junit.jupiter:junit-jupiter", "org.mockito:mockito-core", "org.slf4j:slf4j-api", "ch.qos.logback:logback-classic",
+    "org.apache.logging.log4j:log4j-core", "com.google.code.gson:gson", "org.hibernate.orm:hibernate-core", "org.postgresql:postgresql",
+    "com.mysql:mysql-connector-j", "io.jsonwebtoken:jjwt-api", "org.mapstruct:mapstruct", "org.testcontainers:testcontainers", "com.squareup.okhttp3:okhttp"
+  ],
+  "maven_groups": [
+    "org.springframework", "com.fasterxml.jackson", "com.google", "org.apache", "org.junit", "org.mockito", "org.slf4j", "ch.qos.logback",
+    "org.hibernate", "io.netty", "io.micrometer", "org.jetbrains.kotlin", "org.projectlombok", "io.jsonwebtoken", "org.postgresql",
+    "com.mysql", "org.mapstruct", "io.projectreactor", "org.testcontainers", "com.squareup", "software.amazon.awssdk"
+  ]
+}

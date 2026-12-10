@@ -7,6 +7,8 @@
  * 앞 커맨드의 맥락이 쌓이지 않는다. 판단과 작업은 커맨드가 하고, 실행기는 순서만 잇는다.
  *
  *   node .claude/scripts/factory/run.js [--max <커맨드 수>] [--dry-run]
+ *   node .claude/scripts/factory/run.js cost [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--milestone M1] [--top 5] [--json]
+ *       실행 기록의 비용(cost_usd)을 집계한다: 총액, 마일스톤별, 비싼 커맨드와 실행. 마일스톤 보고서의 측정 절이 쓴다
  *
  * 멈추는 때
  *   - status 가 stopped, paused, done 이다
@@ -16,10 +18,11 @@
  *   - 커맨드가 오류로 끝났다
  *   - 검사(테스트, 빌드, 린트 등)로 보이는 셸 명령이 거절됐다. 그 밖의 거절은 기록만 하고 이어 간다
  *   - --max(기본: 설정 run.max_commands, 없으면 30)만큼 불렀다
+ *   - 실행 비용이 상한(설정 run.budget_usd, 마일스톤마다)에 이르렀다. 다음 커맨드를 시작하지 않고 멈추며 알린다. 상한이 없으면 보지 않는다
  *
  * 알림(notify.js): 실행이 멈추거나 끝나면 알린다. 커맨드 하나가 notify.idle_minutes 를 넘게 돌면 한 번 알린다
  *
- * 남기는 것: .factory/run-log.jsonl 에 커맨드마다 한 줄(세션 ID, 팩토리 판, 모델, 걸린 시간, 사용량, 결과 앞부분, 막힌 도구)
+ * 남기는 것: .factory/run-log.jsonl 에 커맨드마다 한 줄(세션 ID, 팩토리 판, 마일스톤, 슬라이스, 모델, 걸린 시간, 사용량과 비용, 결과 앞부분, 막힌 도구)
  *
  * 무인 세션에 넘기는 환경 변수는 허용 목록(ENV_ALLOW)에 맞는 이름만이다. 부모 셸에 있던 비밀값(DB_PASSWORD 같은)이 세션으로 넘어가지 않는다.
  * 설정 run.sandbox: true 면 세션의 셸 명령을 Claude Code 샌드박스 안에서 돌린다(Linux, macOS, WSL2. Windows 에서는 지원되지 않아 알리고 끈 채로 돈다).
@@ -197,20 +200,32 @@ function parallelNote() {
     `서버 포트처럼 다른 슬라이스와 겹칠 수 있는 자원은 슬롯 번호로 나눠 쓰세요.)`;
 }
 
+/**
+ * 무인 세션(claude -p)의 인자. 순수 함수라 시험한다.
+ * --strict-mcp-config: 프로젝트(.mcp.json)와 사용자 설정의 MCP 서버를 읽지 않는다. claude -p 는 프로젝트 MCP 서버를
+ * 승인 확인 없이 읽으므로, 저장소에 들어온 .mcp.json 이 무인 세션에서 바로 실행되지 않게 한다. 팩토리 커맨드는 MCP 서버를 쓰지 않는다
+ */
+function sessionArgs({ allow, deny, sandbox, maxBudgetUsd }) {
+  return [
+    "-p",
+    "--output-format", "json",
+    "--permission-mode", "default",
+    "--strict-mcp-config",
+    // 세션 하나의 비용 상한. 운영 러너가 이슈당 상한의 남은 금액을 넘긴다
+    ...(maxBudgetUsd > 0 ? ["--max-budget-usd", String(maxBudgetUsd)] : []),
+    ...(sandbox ? ["--settings", JSON.stringify(sandbox)] : []),
+    "--allowedTools", ...allow,
+    "--disallowedTools", ...deny,
+  ];
+}
+
 function callClaude(command, dir, config, timeoutMs) {
   const { allow, deny } = toolLists(config);
   const { settings: sandbox } = sandboxSettings(config);
   // 프롬프트는 여러 줄이라 인자 대신 표준 입력으로 넘긴다(claude -p 는 인자가 없으면 표준 입력을 읽는다)
   const win = process.platform === "win32";
   const q = (a) => (win ? `"${String(a).replace(/"/g, '""')}"` : a);
-  const args = [
-    "-p",
-    "--output-format", "json",
-    "--permission-mode", "default",
-    ...(sandbox ? ["--settings", q(JSON.stringify(sandbox))] : []),
-    "--allowedTools", ...allow.map(q),
-    "--disallowedTools", ...deny.map(q),
-  ];
+  const args = sessionArgs({ allow, deny, sandbox }).map(q);
   return new Promise((resolve) => {
     const started = Date.now();
     const child = spawn("claude", args, {
@@ -281,6 +296,91 @@ function appendLog(dir, entry) {
   fs.appendFileSync(p, JSON.stringify(entry) + "\n", "utf-8");
 }
 
+// ─── 실행 비용 ─────────────────────────────────────────
+
+/** 실행 기록(.factory/run-log.jsonl)의 줄들. 읽지 못하는 줄은 건너뛴다 */
+function readLog(dir) {
+  const p = path.join(dir, ".factory", "run-log.jsonl");
+  if (!fs.existsSync(p)) return [];
+  return fs.readFileSync(p, "utf-8").split(/\r?\n/).filter(Boolean).map((l) => {
+    try { return JSON.parse(l); } catch { return null; }
+  }).filter(Boolean);
+}
+
+const round2 = (n) => Math.round(n * 100) / 100;
+
+/**
+ * 실행 비용 집계. 기간(since, until: YYYY-MM-DD, 포함)과 마일스톤으로 거른다. 순수 함수라 시험한다
+ * 반환: { total, runs, unknown(비용이 없는 줄 수), byMilestone: [{ milestone, total, runs }], byCommand: [{ command, total, runs }], topRuns }
+ * 커맨드는 이름(첫 낱말)으로 묶는다. 마일스톤이 없는 줄(마일스톤 기록 전의 줄)은 「미기재」로 묶는다
+ */
+function costSummary(entries, { since, until, milestone, top = 5 } = {}) {
+  const inRange = (e) => {
+    const day = String(e.at || "").slice(0, 10);
+    if (since && day < since) return false;
+    if (until && day > until) return false;
+    if (milestone && e.milestone !== milestone) return false;
+    return true;
+  };
+  const list = (entries || []).filter(inRange);
+  const priced = list.filter((e) => typeof e.cost_usd === "number");
+  const group = (key) => {
+    const m = new Map();
+    for (const e of priced) {
+      const k = key(e);
+      const g = m.get(k) || { total: 0, runs: 0 };
+      g.total += e.cost_usd;
+      g.runs += 1;
+      m.set(k, g);
+    }
+    return [...m.entries()].map(([k, g]) => ({ key: k, total: round2(g.total), runs: g.runs })).sort((a, b) => b.total - a.total);
+  };
+  return {
+    total: round2(priced.reduce((s, e) => s + e.cost_usd, 0)),
+    runs: list.length,
+    unknown: list.length - priced.length,
+    byMilestone: group((e) => e.milestone || "미기재").map(({ key, ...g }) => ({ milestone: key, ...g })),
+    byCommand: group((e) => String(e.command || "?").split(/\s+/)[0]).slice(0, top).map(({ key, ...g }) => ({ command: key, ...g })),
+    topRuns: [...priced].sort((a, b) => b.cost_usd - a.cost_usd).slice(0, top).map((e) => ({ at: e.at, command: e.command, milestone: e.milestone || null, cost_usd: round2(e.cost_usd) })),
+  };
+}
+
+/** 집계 결과를 사람이 읽는 글로. 마일스톤 보고서의 측정 절에 옮겨 쓴다. 순수 함수 */
+function costText(s) {
+  const usd = (n) => `$${n.toFixed(2)}`;
+  const lines = [`실행 비용: ${usd(s.total)} (커맨드 ${s.runs}회${s.unknown ? `, 비용 기록 없음 ${s.unknown}회` : ""})`];
+  if (s.byMilestone.length > 1 || (s.byMilestone[0] && s.byMilestone[0].milestone !== "미기재")) {
+    lines.push(`마일스톤별: ${s.byMilestone.map((g) => `${g.milestone} ${usd(g.total)}`).join(", ")}`);
+  }
+  if (s.byCommand.length) lines.push(`비싼 커맨드: ${s.byCommand.map((g) => `${g.command} ${usd(g.total)}(${g.runs}회)`).join(", ")}`);
+  if (s.topRuns.length) lines.push(`비싼 실행: ${s.topRuns.map((r) => `${r.command} ${usd(r.cost_usd)} ${String(r.at || "").slice(0, 10)}`).join(" | ")}`);
+  return lines.join("\n");
+}
+
+/**
+ * 실행 비용 상한 판정. 상한(run.budget_usd)은 마일스톤마다 적용하며, 진행 상태의 마일스톤과 같은 마일스톤의 실행 기록을 더한다.
+ * 진행 상태에 마일스톤이 없으면 이번 실행에서 부른 커맨드만 더한다. 상한이 없으면 판정하지 않는다. 순수 함수라 시험한다
+ * 반환: { over, spent, budget, scope }
+ */
+function budgetCheck(config, entries, st, sinceIso) {
+  const budget = Number(((config && config.run) || {}).budget_usd);
+  if (!budget || budget <= 0) return { over: false, spent: 0, budget: 0, scope: "" };
+  const m = st && st.milestone;
+  const scope = m ? `마일스톤 ${m}` : "이번 실행";
+  const spent = round2((entries || [])
+    .filter((e) => (m ? e.milestone === m : sinceIso && String(e.at || "") >= sinceIso))
+    .reduce((s, e) => s + (typeof e.cost_usd === "number" ? e.cost_usd : 0), 0));
+  return { over: spent >= budget, spent, budget, scope };
+}
+
+/** run.js cost [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--milestone M1] [--top 5] [--json] */
+function costCommand(dir, argv) {
+  const get = (n) => { const i = argv.indexOf(n); return i >= 0 ? argv[i + 1] : undefined; };
+  const s = costSummary(readLog(dir), { since: get("--since"), until: get("--until"), milestone: get("--milestone"), top: Number(get("--top") || 5) });
+  console.log(argv.includes("--json") ? JSON.stringify(s, null, 2) : costText(s));
+  return 0;
+}
+
 let commandsRun = 0;
 
 async function main(argv) {
@@ -295,12 +395,20 @@ async function main(argv) {
   commandsRun = 0;
   const sb = sandboxSettings(config);
   if (sb.note) console.log(`알림: ${sb.note}`);
+  const startedIso = new Date().toISOString();
 
   for (let n = 0; n < max; n++) {
     const before = state.read(dir);
     const d = decide(before, model);
     if (d.stop) {
       console.log(`멈춤: ${d.reason}`);
+      return 0;
+    }
+    const b = budgetCheck(config, readLog(dir), before, startedIso);
+    if (b.over) {
+      const reason = `실행 비용 상한에 이르렀다(${b.scope} $${b.spent.toFixed(2)} / 상한 $${b.budget.toFixed(2)}). 상한을 올리려면 /factory-config 로 run.budget_usd 를 바꾸고 state.js set --status ready 로 되돌린 뒤 /factory-run 을 다시 부른다. 집계: node .claude/scripts/factory/run.js cost`;
+      if (!dry) state.write(state.update(before, { status: "stopped", reason }), dir);
+      console.log(`멈춤: ${reason}`);
       return 0;
     }
     console.log(`[${n + 1}] ${d.command}`);
@@ -337,6 +445,8 @@ async function main(argv) {
       command: d.command,
       session_id: j.session_id || null,
       factory_version: factoryVersion(dir),
+      milestone: before.milestone || undefined,
+      slice: before.slice || undefined,
       models: modelsUsed(j),
       exit: res.code,
       ms: res.ms,
@@ -379,7 +489,9 @@ async function notifyEnd(dir, extra) {
   await notify.send(dir, m.title, extra ? `${m.message}\n${extra}` : m.message).catch(() => {});
 }
 
-if (require.main === module) {
+if (require.main === module && process.argv[2] === "cost") {
+  process.exit(costCommand(projectRoot(), process.argv.slice(3)));
+} else if (require.main === module) {
   const dir = projectRoot();
   main(process.argv.slice(2))
     .then(async (c) => {
@@ -393,4 +505,4 @@ if (require.main === module) {
     });
 }
 
-module.exports = { decide, toolLists, callClaude, childEnv, sandboxSettings, ENV_ALLOW, factoryVersion, modelsUsed, isCheckCommand, RUNNABLE, DEFAULT_ALLOW, DEFAULT_DENY };
+module.exports = { decide, toolLists, sessionArgs, callClaude, costSummary, costText, budgetCheck, readLog, childEnv, sandboxSettings, ENV_ALLOW, factoryVersion, modelsUsed, isCheckCommand, RUNNABLE, DEFAULT_ALLOW, DEFAULT_DENY };
